@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="plugin.video.yeplaya" name="Ye-Playa" version="1.6.0" provider-name="onykmin">
+<addon id="plugin.video.yeplaya" name="Ye-Playa" version="1.7.0" provider-name="onykmin">
     <requires>
         <import addon="xbmc.python" version="3.0.0"/>
         <import addon="script.module.requests" version="2.18.4"/>
@@ -20,6 +20,11 @@
             <icon>resources/icon.png</icon>
         </assets>
         <news>
+[B]1.7.0[/B]
+- new: random movie opens faster and shows a progress window with elapsed seconds and Cancel while the movie list loads
+- new: "Most recent on Webshare" and "Biggest on Webshare" are removed from the search menu
+- fix: in Settings, Left now leaves the username, password and label-format rows at once; they open the keyboard instead of editing in place
+- fix: the password row shows ******** when a password is saved, and changing the username or password logs in with the new account
 [B]1.6.0[/B]
 - new: when a random episode ends, Ye-Playa can offer the next random episode or play it automatically (Settings → Random picker → "Next random episode": Off / Ask / Autoplay)
 - new: settings are split into tabs: Account, Search &amp; Results, Playback, Random picker, Downloads, Advanced
