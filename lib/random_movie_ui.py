@@ -14,15 +14,16 @@ out and re-entering deliberately starts fresh — same contract as episodes).
 import io
 import os
 import threading
+import time
 
 import xbmc
 import xbmcgui
 import xbmcplugin
 
-from lib.api import revalidate
 from lib.utils import popinfo, get_handle, get_addon, get_url, set_video_info
 from lib.logging import log_debug
 from lib.movie_pool import pick_random, load_pool
+from lib.wdqs import REQUEST_TIMEOUT
 from lib.search_ui import storesearch
 from lib.ui import CATEGORIES, SORTS
 
@@ -46,6 +47,15 @@ _LOCK_FILENAME = 'yeplaya-randommovie.lock'
 # atomic pool write that follows it, so the thread is not abandoned
 # mid-write; bounded so a hung socket can never wedge Kodi's exit.
 _ABORT_JOIN_SECONDS = 5.0
+
+# A pick that finishes within this grace shows no progress dialog at all (warm
+# pool: a disk read). Anything slower — cold pool, weekly stale-pool refresh,
+# top-up after many rerolls — gets the dialog almost at once, so a click is
+# never followed by silence.
+_PROGRESS_GRACE_SECONDS = 0.25
+
+# Progress sweep tick; also the granularity of cancel/abort checks.
+_SWEEP_STEP_SECONDS = 0.3
 
 # How long the degraded-path "preparing movie list" toast stays up when the
 # progress dialog is unavailable. Sized to lib/wdqs.py evidence archive's measured
@@ -194,23 +204,49 @@ def _run_search(title):
     xbmc.executebuiltin("Container.Update({})".format(url))
 
 
-def _pick_with_progress(excluded, progress):
-    """Run pick_random() on a worker thread while sweeping `progress`.
+_DONE, _CANCELLED, _ABORTED = 'done', 'cancelled', 'aborted'
 
-    Kodi's DialogProgressBG renders the percentage as text next to its own
-    busy spinner. A percentage that never changes therefore reads as HUNG —
-    the user reported exactly that with a fixed 50 (a stuck grey arc beside
-    a spinning white one). WDQS exposes no progress events, so there is no
-    honest percentage to show; the only honest signal is MOTION.
 
-    So: do the blocking fetch off-thread and sweep the bar from this thread
-    while it runs. The sweep is deliberately capped below 100 (a bar that
-    hits 100 and keeps waiting is its own lie) and is NOT a time estimate —
-    measured latency spans 5-31s with a 4.5x spread on the identical query
-    (lib/wdqs.py evidence archive; orig. doc §2.1), so any ETA would be fiction.
+def _open_progress():
+    """Open the modal progress dialog; on failure fall back to a long toast.
 
-    Falls back to a plain synchronous call if the thread can't be started,
-    so the feature never depends on the animation.
+    Modal and centred (not DialogProgressBG's corner bar): the user is
+    waiting on exactly this, so it is the thing to look at, and it carries a
+    Cancel button. It is closed before the picker dialog opens, so the two
+    never compete for focus.
+    """
+    try:
+        progress = xbmcgui.DialogProgress()
+        progress.create(_addon.getLocalizedString(30446),
+                        _addon.getLocalizedString(30455))
+        return progress
+    except Exception as e:
+        log_debug('progress dialog unavailable: {}'.format(e))
+        # Only feedback left during a 5-31s fetch; popinfo's 3s default would
+        # leave ~28s of silence, so hold it for the measured worst case.
+        popinfo(_addon.getLocalizedString(30455), icon=xbmcgui.NOTIFICATION_INFO,
+                time=_FALLBACK_NOTICE_MS)
+        return None
+
+
+def _progress_message(elapsed):
+    # Elapsed seconds are the honest progress signal: WDQS emits no progress
+    # events and its latency spans 5-31s, so a percentage or ETA would be
+    # fiction (lib/wdqs.py evidence archive; orig. doc §2.1).
+    return '{}\n{} s'.format(_addon.getLocalizedString(30455), int(elapsed))
+
+
+def _pick_with_progress(excluded):
+    """Run pick_random() on a worker thread; show progress if it is slow.
+
+    Returns (status, item, worker): status _DONE with the picked item (or
+    None), or _CANCELLED / _ABORTED with the still-running worker for the
+    caller to reap via _reap_worker() once the action has been resolved.
+
+    The bar sweeps 0->95 purely to show motion — a fixed percentage beside
+    Kodi's spinner reads as HUNG (user-reported) — and never claims 100
+    while still waiting. Falls back to a plain synchronous call if the
+    thread can't be started, so the feature never depends on the animation.
     """
     result = {}
 
@@ -226,48 +262,70 @@ def _pick_with_progress(excluded, progress):
         worker.start()
     except Exception as e:
         log_debug('progress worker unavailable, fetching inline: {}'.format(e))
-        return pick_random(excluded)
+        return _DONE, pick_random(excluded), None
 
-    # Sweep 0->95 in ~1% steps. xbmc.Monitor().waitForAbort doubles as the
-    # sleep AND the shutdown check, so a Kodi quit mid-fetch stops the sweep
-    # instead of spinning until the daemon thread is killed.
-    monitor = xbmc.Monitor()
-    percent = 0
-    aborted = False
-    while worker.is_alive():
-        if monitor.waitForAbort(0.3):
-            aborted = True
-            break
-        percent = min(percent + 1, 95)
-        if progress is not None:
-            try:
-                progress.update(percent)
-            except Exception:
-                pass
-
-    # Join long enough to actually reap the worker, not just token-poll it.
-    # The old worker.join(0.1) was far shorter than the 5-31s fetch it was
-    # waiting on (lib/wdqs.py evidence archive; orig. doc §2.1), so on a Kodi quit mid-fetch this
-    # function returned while the daemon thread was still inside
-    # movie_pool._mutate — i.e. holding a cross-process file lock and
-    # part-way through an atomic write, during interpreter shutdown. On the
-    # normal path the loop above has already seen the thread finish, so this
-    # join returns immediately; the timeout only matters on abort.
-    #
-    # Bounded, never indefinite: a hung socket must not wedge Kodi's exit.
-    # REQUEST_TIMEOUT is wdqs's own ceiling, so the worker cannot legitimately
-    # outlive it; a small grace covers the disk write that follows.
-    worker.join(_ABORT_JOIN_SECONDS if aborted else 0.1)
+    worker.join(_PROGRESS_GRACE_SECONDS)
     if worker.is_alive():
-        # Nothing safe left to do — the write path is guarded by an flock and
-        # an atomic rename (lib/movie_pool._save_envelope), so a torn pool
-        # file is not possible; log it so the case is visible rather than
-        # silent.
-        log_debug('pick worker still running after join; abandoning wait')
+        status = _wait_with_progress(worker)
+        if status != _DONE:
+            return status, None, worker
 
     if 'error' in result:
         raise result['error']
-    return result.get('item')
+    return _DONE, result.get('item'), None
+
+
+def _wait_with_progress(worker):
+    """Show the progress dialog until `worker` ends, Cancel, or Kodi quits."""
+    progress = _open_progress()
+    monitor = xbmc.Monitor()
+    started = time.time()
+    percent = 0
+    try:
+        while worker.is_alive():
+            # waitForAbort doubles as the tick sleep AND the shutdown check.
+            if monitor.waitForAbort(_SWEEP_STEP_SECONDS):
+                return _ABORTED
+            if progress is None:
+                continue
+            if progress.iscanceled():
+                return _CANCELLED
+            percent = min(percent + 1, 95)
+            progress.update(percent, _progress_message(time.time() - started))
+        return _DONE
+    finally:
+        if progress is not None:
+            try:
+                progress.close()
+            except Exception:
+                pass
+
+
+def _reap_worker(worker, aborted):
+    """Wait, after the action is resolved, for a cancelled/aborted pick.
+
+    The worker may be inside movie_pool._mutate — holding the pool's file
+    lock, part-way through an atomic write. On Cancel it may run to its own
+    ceiling (wdqs.REQUEST_TIMEOUT) so the fetched pool is saved and the next
+    click is fast; the UI is already free because the action was resolved
+    first. On Kodi quit only a short grace, so a hung socket can never wedge
+    Kodi's exit.
+    """
+    if worker is None:
+        return
+    if aborted:
+        worker.join(_ABORT_JOIN_SECONDS)
+    else:
+        deadline = time.time() + REQUEST_TIMEOUT + _ABORT_JOIN_SECONDS
+        monitor = xbmc.Monitor()
+        while worker.is_alive() and time.time() < deadline:
+            if monitor.waitForAbort(_SWEEP_STEP_SECONDS):
+                worker.join(_ABORT_JOIN_SECONDS)
+                break
+    if worker.is_alive():
+        # The pool write is flock-guarded and atomic (movie_pool._save_envelope),
+        # so abandoning it cannot tear the file; log so the case is visible.
+        log_debug('pick worker still running after join; abandoning wait')
 
 
 def show_random_movie_dialog(params):
@@ -300,77 +358,18 @@ def show_random_movie_dialog(params):
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
 
-    # Bound BEFORE the try: the finally block below closes it, and
-    # revalidate() can raise — an unbound name there would mask the real
-    # error with an UnboundLocalError.
-    progress = None
-
+    pending = None  # cancelled/aborted pick worker, reaped after resolving
+    aborted = False
     try:
-        revalidate()
-
-        # A cold (never-fetched) pool triggers a synchronous WDQS prefetch
-        # inside pick_random() below. Measured 5-31s, with a 4.5x spread on
-        # the IDENTICAL query within a minute (lib/wdqs.py evidence archive; orig. doc §2.1), so
-        # there is no wait we can promise — only one we must keep visible.
-        #
-        # A popinfo() toast is NOT enough here: it self-dismisses after 3s
-        # and leaves up to ~28s of dead silence, which is exactly what makes
-        # the user click again ("if I click and nothing happens in short
-        # time I will click again and again"). DialogProgressBG persists for
-        # the whole fetch, so there is never a moment without a visual clue.
-        # BG (not DialogProgress) deliberately: it must not steal focus from
-        # or sit modally in front of the picker dialog that follows, and
-        # this fetch has no cancel semantics to offer — movie_pool writes
-        # the pool atomically or not at all.
-        #
-        # The percentage must ANIMATE, not sit still. A fixed value (we tried
-        # 50) renders as a frozen number beside Kodi's own busy spinner, and
-        # a stuck arc next to a spinning one reads as HUNG, not working
-        # (user-reported, with screenshot). WDQS emits no progress events, so
-        # the fetch runs on a worker thread below and the bar is swept from
-        # this thread purely to convey liveness — see _sweep_progress.
-        cold = not load_pool()
-        if cold:
-            try:
-                progress = xbmcgui.DialogProgressBG()
-                progress.create(_addon.getAddonInfo('name'),
-                                _addon.getLocalizedString(30455))
-                progress.update(0)
-            except Exception as e:
-                # Never let a UI nicety break the feature — fall back to the
-                # toast if the progress dialog is unavailable.
-                log_debug('progress dialog unavailable: {}'.format(e))
-                progress = None
-                # Degraded path: no progress bar available, so this toast is
-                # the ONLY feedback during a 5-31s fetch. popinfo's 3s default
-                # (lib/utils.py:111) would leave ~28s of silence — the exact
-                # "I clicked and nothing happened so I clicked again" symptom
-                # the progress dialog exists to prevent. Hold it for the
-                # measured worst case instead.
-                popinfo(_addon.getLocalizedString(30455),
-                        icon=xbmcgui.NOTIFICATION_INFO,
-                        time=_FALLBACK_NOTICE_MS)
-
         excluded = set()
-
-        first_pick = True
         while True:
-            if first_pick and progress is not None:
-                # Only the first pick can trigger the slow WDQS prefetch;
-                # every later reroll reads the now-warm pool from disk.
-                item = _pick_with_progress(excluded, progress)
-            else:
-                item = pick_random(excluded)
-            first_pick = False
-            # The slow part is over (pick_random returned, pool now on disk).
-            # Close the progress bar BEFORE any dialog below so the two are
-            # never on screen together.
-            if progress is not None:
-                try:
-                    progress.close()
-                except Exception:
-                    pass
-                progress = None
+            # Every pick goes through the progress wrapper: whether it is slow
+            # (cold pool, stale refresh, top-up) is only known by waiting.
+            status, item, pending = _pick_with_progress(excluded)
+            if status != _DONE:
+                aborted = status == _ABORTED
+                xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
+                return
             if item is None:
                 # pick_random() returning None conflates two different causes:
                 # a genuine pool exhaustion (every pool item already excluded)
@@ -411,16 +410,12 @@ def show_random_movie_dialog(params):
             _run_search(chosen_title)
             return
     finally:
-        # Belt-and-braces: a DialogProgressBG left open would persist for the
-        # whole Kodi session, so close it on every exit path (early return,
-        # exception) — not just the happy one above.
-        if progress is not None:
-            try:
-                progress.close()
-            except Exception:
-                pass
+        # Release the picker lock BEFORE reaping a cancelled fetch, so a new
+        # click right after Cancel opens a picker instead of the "already
+        # open" notice. The pool file has its own lock, so that is safe.
         if lock not in (None, 'noflock'):
             try:
                 lock.close()
             except Exception:
                 pass
+        _reap_worker(pending, aborted)

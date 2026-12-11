@@ -111,22 +111,28 @@ class _ScriptedDialog(object):
         return self._selections.pop(0)
 
 
-class _RecordingProgressBG(object):
-    """Stub for xbmcgui.DialogProgressBG().
+class _RecordingProgress(object):
+    """Stub for xbmcgui.DialogProgress().
 
-    Records create/update/close so tests can assert the cold-path progress
-    dialog is shown AND always closed (an unclosed DialogProgressBG would
-    persist for the whole Kodi session).
+    Records create/update/close into the shared event log so tests can assert
+    the progress dialog is shown, animates, and is always closed BEFORE the
+    picker dialog appears. `cancel_after` updates, iscanceled() turns True.
     """
 
-    def __init__(self, log):
+    def __init__(self, log, cancel_after=None):
         self._log = log
+        self._cancel_after = cancel_after
+        self._updates = 0
 
     def create(self, heading, message=''):
         self._log.append(('create', heading, message))
 
-    def update(self, percent=0, heading=None, message=None):
-        self._log.append(('update', percent))
+    def update(self, percent=0, message=''):
+        self._updates += 1
+        self._log.append(('update', percent, message))
+
+    def iscanceled(self):
+        return self._cancel_after is not None and self._updates >= self._cancel_after
 
     def close(self):
         self._log.append(('close',))
@@ -140,7 +146,7 @@ def _item(qid, cs=None, en=None, y=None):
 
 
 def _run(pick_script, params=None, selections=None, load_pool_result=None,
-         extra_patches=None):
+         extra_patches=None, pick_delay=0.0, cancel_after=None):
     """Drive show_random_movie_dialog with the standard seams patched.
 
     pick_script: list of items (or None) returned by successive pick_random
@@ -151,13 +157,25 @@ def _run(pick_script, params=None, selections=None, load_pool_result=None,
     """
     pick_calls = []
 
+    finished = []
+
     def _fake_pick_random(excluded, *a, **k):
         pick_calls.append(set(excluded))
         if not pick_script:
             raise AssertionError('pick_random called more times than scripted')
+        time.sleep(pick_delay)
+        finished.append(True)
         return pick_script.pop(0)
 
     dialog = _ScriptedDialog(selections if selections is not None else [-1])
+    events = []
+    real_select = dialog.select
+
+    def _logged_select(*a, **k):
+        events.append(('select',))
+        return real_select(*a, **k)
+
+    dialog.select = _logged_select
 
     storesearch_calls = []
     executebuiltin_calls = []
@@ -165,7 +183,6 @@ def _run(pick_script, params=None, selections=None, load_pool_result=None,
     end_of_directory_calls = []
 
     popinfo_calls = []
-    progress_calls = []
 
     def _fake_popinfo(message, **kw):
         popinfo_calls.append(message)
@@ -189,14 +206,16 @@ def _run(pick_script, params=None, selections=None, load_pool_result=None,
         end_of_directory_calls.append((a, k))
 
     patches = [
-        mock.patch.object(rmu, 'revalidate', return_value='tok'),
+        # No Webshare call before the picker shows anything: the search it
+        # hands off to logs in by itself.
+        mock.patch('lib.api.api', side_effect=AssertionError('network call from picker')),
         mock.patch.object(rmu, 'pick_random', _fake_pick_random),
         mock.patch.object(rmu, 'load_pool', lambda: load_pool_result),
         mock.patch.object(rmu, 'storesearch', lambda title: storesearch_calls.append(title)),
         mock.patch.object(rmu, 'popinfo', _fake_popinfo),
         mock.patch.object(xbmcgui_mod, 'Dialog', lambda: dialog),
-        mock.patch.object(xbmcgui_mod, 'DialogProgressBG',
-                          lambda: _RecordingProgressBG(progress_calls),
+        mock.patch.object(xbmcgui_mod, 'DialogProgress',
+                          lambda: _RecordingProgress(events, cancel_after),
                           create=True),
         mock.patch.object(xbmcplugin_mod, 'setResolvedUrl', _fake_set_resolved),
         mock.patch.object(xbmc_mod, 'executebuiltin', _fake_executebuiltin),
@@ -222,7 +241,8 @@ def _run(pick_script, params=None, selections=None, load_pool_result=None,
         'add_directory_item_calls': add_directory_item_calls,
         'end_of_directory_calls': end_of_directory_calls,
         'popinfo_calls': popinfo_calls,
-        'progress_calls': progress_calls,
+        'events': events,
+        'finished': finished,
         'resolved_calls': resolved_calls,
     }
 
@@ -449,49 +469,63 @@ class TestExcludedAccumulation(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-class TestColdPoolProgressAnimates(unittest.TestCase):
-    """Regression: a FIXED percentage renders as a frozen number beside
-    Kodi's own busy spinner and reads as hung, not working (user-reported
-    with screenshot: percentage stuck at 50 with a stalled second arc)."""
+class TestProgressDialog(unittest.TestCase):
+    """The picker must never look hung: anything slower than a blink gets a
+    visible, moving, cancellable progress dialog — cold pool, stale-pool
+    refresh or top-up alike (user report: "it feels like it's bugged")."""
 
-    def test_sweep_issues_increasing_updates_and_never_hits_100(self):
-        updates = []
+    def test_fast_pick_shows_no_progress_dialog(self):
+        result = _run([_item('Q1', en='Fast')], selections=[0])
+        self.assertEqual(result['events'], [('select',)])
 
-        class _Progress(object):
-            def create(self, *a, **k):
-                pass
+    def test_slow_pick_shows_progress_then_closes_it_before_the_picker(self):
+        result = _run([_item('Q1', en='Slow')], selections=[0], pick_delay=0.6)
+        kinds = [e[0] for e in result['events']]
+        self.assertEqual(kinds[0], 'create')
+        self.assertEqual(kinds[-2:], ['close', 'select'])
+        self.assertEqual(kinds.count('create'), 1)
+        self.assertEqual(result['storesearch_calls'], ['Slow'])
 
-            def update(self, percent=0, **k):
-                updates.append(percent)
+    def test_slow_pick_progress_moves_and_never_claims_100(self):
+        result = _run([_item('Q1', en='Slow')], selections=[0], pick_delay=0.6)
+        percents = [e[1] for e in result['events'] if e[0] == 'update']
+        self.assertGreater(len(percents), 1, 'progress must animate')
+        self.assertEqual(percents, sorted(percents))
+        self.assertLessEqual(max(percents), 95)
 
-            def close(self):
-                pass
+    def test_slow_pick_progress_shows_elapsed_seconds(self):
+        result = _run([_item('Q1', en='Slow')], selections=[0], pick_delay=0.6)
+        messages = [e[2] for e in result['events'] if e[0] == 'update']
+        self.assertTrue(all(m.endswith(' s') for m in messages), messages[:3])
+        self.assertIn(rmu._addon.getLocalizedString(30455), messages[0])
 
-        def _slow_pick(excluded):
-            time.sleep(0.9)
-            return _item('Q1', en='Slow')
+    def test_cancel_closes_without_picker_or_search_and_lets_fetch_finish(self):
+        result = _run([_item('Q1', en='Slow')], pick_delay=0.6, cancel_after=1)
+        kinds = [e[0] for e in result['events']]
+        self.assertNotIn('select', kinds)
+        self.assertEqual(kinds[-1], 'close')
+        self.assertEqual(result['storesearch_calls'], [])
+        self.assertEqual(result['resolved_calls'], [False])
+        # the pool fetch is not thrown away: it completes (and is saved)
+        self.assertEqual(result['finished'], [True])
 
-        with mock.patch.object(rmu, 'pick_random', _slow_pick):
-            result = rmu._pick_with_progress(set(), _Progress())
+    def test_kodi_quit_during_pick_resolves_quietly(self):
+        aborting = mock.patch.object(rmu.xbmc, 'Monitor', lambda: mock.Mock(
+            waitForAbort=mock.Mock(return_value=True)))
+        result = _run([_item('Q1', en='Slow')], pick_delay=0.6, extra_patches=[aborting])
+        self.assertNotIn(('select',), result['events'])
+        self.assertEqual(result['popinfo_calls'], [])
+        self.assertEqual(result['resolved_calls'], [False])
 
-        self.assertIsNotNone(result)
-        self.assertGreater(len(updates), 1,
-                           'progress must animate, not sit at one value')
-        self.assertEqual(updates, sorted(updates),
-                         'sweep must be monotonically increasing')
-        self.assertLessEqual(max(updates), 95,
-                             'must not claim 100% while still waiting')
-
-    def test_worker_exception_propagates(self):
-        """A failure inside the threaded fetch must not be swallowed into a
-        silent "no movies found" — it must surface like the inline call."""
-
+    def test_worker_exception_propagates_and_closes_progress(self):
+        """A failure inside the threaded fetch must surface like the inline
+        call, not turn into a silent "no movies found"."""
         def _boom(excluded):
+            time.sleep(0.4)
             raise RuntimeError('wdqs exploded')
 
-        with mock.patch.object(rmu, 'pick_random', _boom):
-            with self.assertRaises(RuntimeError):
-                rmu._pick_with_progress(set(), None)
+        with self.assertRaises(RuntimeError):
+            _run([], extra_patches=[mock.patch.object(rmu, 'pick_random', _boom)])
 
 
 if __name__ == '__main__':
