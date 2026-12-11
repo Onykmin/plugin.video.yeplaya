@@ -31,6 +31,38 @@ def test_label_format_only_enabled_when_custom_format_is_on(settings):
     assert ids[ids.index('labelformat') - 1] == 'customformat'
 
 
+def _edit_action(sid):
+    return 'RunPlugin(plugin://$ID/?action=edit_setting&id={0})'.format(sid)
+
+
+def test_no_visible_inline_text_field(settings):
+    """Kodi's inline edit field eats LEFT once per character; text settings
+    the user edits are keyboard buttons instead (see test_edit_setting.py)."""
+    visible_text = [i for i, s in settings.items()
+                    if s.get('type') == 'text' and s.get('visible') != 'false']
+    assert visible_text == []
+
+
+@pytest.mark.parametrize('sid,label', [('wsuser', '30031'), ('labelformat', '30059')])
+def test_visible_text_settings_are_value_showing_keyboard_buttons(settings, sid, label):
+    # legacy type="action" WITH an id = string setting shown as a button with its value
+    s = settings[sid]
+    assert (s.get('type'), s.get('label'), s.get('default')) == ('action', label, '')
+    assert s.get('action') == _edit_action(sid)
+
+
+def test_password_is_hidden_storage_edited_by_a_mask_showing_button():
+    # a wspass button would print the password in plain text, so the value
+    # lives in an invisible setting and the button after it shows wspass_mask
+    nodes = list(ET.parse(SETTINGS).getroot().iter('setting'))
+    ids = [s.get('id') for s in nodes]
+    store, button = nodes[ids.index('wspass')], nodes[ids.index('wspass') + 1]
+    assert (store.get('type'), store.get('visible')) == ('text', 'false')
+    assert button.get('id') == 'wspass_mask'
+    assert (button.get('type'), button.get('label')) == ('action', '30032')
+    assert button.get('action') == _edit_action('wspass')
+
+
 def test_removed_slast_setting_stays_removed(settings):
     assert 'slast' not in settings
 
@@ -95,7 +127,7 @@ def test_dnevery_is_no_longer_read_and_downloads_notify_every_10():
 # --- categories (B2) --------------------------------------------------------
 
 EXPECTED_CATEGORIES = [
-    ('30030', ['wsuser', 'wspass', 'token', 'duuid']),
+    ('30030', ['wsuser', 'wspass', 'wspass_mask', 'token', 'duuid']),
     ('30461', ['scategory', 'ssort', 'slimit', 'default_view', 'group_movies',
                'filter_irrelevant', 'resultsize', 'customformat', 'labelformat', 'shistory']),
     ('30462', ['audio_lang', 'audio_lang2', 'sub_lang', 'sub_lang2', 'sub_auto',
@@ -117,8 +149,10 @@ BASE_IDS = {
 }
 
 # sha256 of every setting's (id, type, label, values, lvalues, default, option,
-# visible, enable), sorted by id, taken before the split with dnevery already gone.
-SETTINGS_FINGERPRINT = '1c613eb048a2e448b8b5877dcaab5d9850381301cfb40b42c78354c3d7c571ef'
+# visible, enable), sorted by id, taken before the split with dnevery already gone;
+# re-taken when wsuser/labelformat became keyboard buttons, wspass went invisible
+# and the wspass_mask button was added.
+SETTINGS_FINGERPRINT = 'f196fb7b0291487f3967b788a3feb49dc8937d05db2c3378dba50d4613189dfd'
 
 
 def _categories():
@@ -141,10 +175,10 @@ def test_categories_have_no_duplicate_ids_and_no_separator_rows():
     assert [s for s in settings_ if s.get('type') in ('lsep', 'sep')] == []
 
 
-def test_categories_id_set_is_base_minus_dnevery_plus_random_episode_next():
+def test_categories_id_set_is_base_minus_dnevery_plus_later_additions():
     ids = {s.get('id') for s in ET.parse(SETTINGS).getroot().iter('setting') if s.get('id')}
-    assert ids == (BASE_IDS - {'dnevery'}) | {'random_episode_next'}
-    assert len(ids) == 30
+    assert ids == (BASE_IDS - {'dnevery'}) | {'random_episode_next', 'wspass_mask'}
+    assert len(ids) == 31
 
 
 def test_categories_keep_option_lists_defaults_and_dependencies_unchanged():

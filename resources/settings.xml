@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <settings>
     <category label="30030">
-        <setting label="30031" id="wsuser" type="text" default="" />
-        <setting label="30032" id="wspass" type="text" default="" option="hidden" />
+        <setting label="30031" id="wsuser" type="action" default="" action="RunPlugin(plugin://$ID/?action=edit_setting&amp;id=wsuser)" />
+        <setting label="30032" id="wspass" type="text" default="" option="hidden" visible="false" />
+        <setting label="30032" id="wspass_mask" type="action" default="" action="RunPlugin(plugin://$ID/?action=edit_setting&amp;id=wspass)" />
         <setting id="token" type="text" visible="false" />
         <setting id="duuid" type="text" visible="false" default="" />
     </category>
@@ -15,7 +16,7 @@
         <setting label="30261" id="filter_irrelevant" type="bool" default="true" />
         <setting label="30057" id="resultsize" type="bool" default="true"/>
         <setting label="30058" id="customformat" type="bool" default="false"/>
-        <setting label="30059" id="labelformat" type="text" default="" enable="eq(-1,true)"/>
+        <setting label="30059" id="labelformat" type="action" default="" enable="eq(-1,true)" action="RunPlugin(plugin://$ID/?action=edit_setting&amp;id=labelformat)"/>
         <setting label="30029" id="shistory" type="number" default="20"/>
     </category>
     <category label="30462">

@@ -7,7 +7,7 @@
 
 import xbmc
 from lib.changelog import maybe_show_changelog
-from lib.ui import history, settings, menu, info, goto_page
+from lib.ui import history, settings, edit_setting, sync_password_mask, menu, info, goto_page
 from lib.search_ui import search, newsearch
 from lib.series_ui import browse_series, browse_season, browse_other, select_version, select_movie_version, show_random_episode_dialog
 from lib.random_movie_ui import show_random_movie_dialog
@@ -71,6 +71,7 @@ def _remove_search_action(params):
 
 def router(paramstring):
     params = dict(parse_qsl(paramstring))
+    sync_password_mask()
     if params:
         action = params.get('action', '')
         if action == 'search':
@@ -95,6 +96,8 @@ def router(paramstring):
             history(params)
         elif action == 'settings':
             settings(params)
+        elif action == 'edit_setting':
+            edit_setting(params)
         elif action == 'info':
             info(params)
         elif action == 'play':

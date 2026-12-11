@@ -124,6 +124,57 @@ def settings(params):
     xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
 
 
+# Text settings edited through settings-dialog buttons (resources/settings.xml):
+# Kodi's inline edit field makes LEFT walk the cursor through every character
+# before focus leaves it. id -> (heading label, hidden input)
+EDITABLE_TEXT_SETTINGS = {
+    'wsuser': (30031, False),
+    'wspass': (30032, True),
+    'labelformat': (30059, False),
+}
+CREDENTIAL_SETTINGS = ('wsuser', 'wspass')
+# Shown by the password button (wspass_mask): fixed length, so it reveals
+# only whether a password is saved, never its length.
+PASSWORD_MASK = '********'
+
+
+def _password_mask(password):
+    return PASSWORD_MASK if password else ''
+
+
+def sync_password_mask():
+    """Make wspass_mask match wspass (e.g. password saved before the mask existed)."""
+    mask = _password_mask(_addon.getSetting('wspass'))
+    if _addon.getSetting('wspass_mask') != mask:
+        _addon.setSetting('wspass_mask', mask)
+
+
+def edit_setting(params):
+    """RunPlugin from a settings button: edit one text setting via the keyboard.
+
+    While the settings dialog is open, Kodi routes setSetting into the dialog,
+    so the button shows the new value at once. The password keyboard starts
+    empty: the new password is typed whole, with nothing old to delete.
+    Changed credentials drop the saved token, which belongs to the old login.
+    """
+    sid = params.get('id')
+    if sid not in EDITABLE_TEXT_SETTINGS:
+        xbmc.log("yeplaya: edit_setting refused id {0!r}".format(sid), xbmc.LOGWARNING)
+        return
+    label, hidden = EDITABLE_TEXT_SETTINGS[sid]
+    old = _addon.getSetting(sid)
+    kb = xbmc.Keyboard('' if hidden else old, _addon.getLocalizedString(label), hidden)
+    kb.doModal()
+    if not kb.isConfirmed():
+        return
+    new = kb.getText()
+    _addon.setSetting(sid, new)
+    if sid == 'wspass':
+        _addon.setSetting('wspass_mask', _password_mask(new))
+    if sid in CREDENTIAL_SETTINGS and new != old:
+        _addon.setSetting('token', '')
+
+
 def info(params):
     token = revalidate()
     if 'ident' not in params:

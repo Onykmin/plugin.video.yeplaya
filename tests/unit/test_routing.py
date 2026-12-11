@@ -24,6 +24,7 @@ HANDLERS = {
     'db': 'db', 'goto_page': 'goto_page', 'favorites': 'favorites',
     'add_favorite': 'add_favorite_action',
     'remove_favorite': 'remove_favorite_action',
+    'edit_setting': 'edit_setting',
 }
 
 
@@ -43,6 +44,19 @@ def test_action_dispatches_only_its_handler_with_parsed_params(action):
         m.assert_not_called()
     menu.assert_not_called()
     hook.assert_not_called()
+
+
+@pytest.mark.parametrize('paramstring', ['', 'action=search&what=x', 'action=edit_setting&id=wsuser'])
+def test_every_run_syncs_the_password_mask_first(paramstring):
+    """Passwords saved before wspass_mask existed get their mask on next run."""
+    calls = []
+    with patch.object(routing, 'sync_password_mask', side_effect=lambda: calls.append('sync')), \
+         patch.multiple(routing, menu=DEFAULT, maybe_show_changelog=DEFAULT, search=DEFAULT,
+                        edit_setting=DEFAULT) as m:
+        m['search'].side_effect = m['edit_setting'].side_effect = m['menu'].side_effect = \
+            lambda *a: calls.append('handler')
+        router(paramstring)
+    assert calls == ['sync', 'handler']
 
 
 class TestMenuFallbacks:
