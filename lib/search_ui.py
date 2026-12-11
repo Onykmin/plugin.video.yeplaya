@@ -452,14 +452,6 @@ def search(params):
         listitem.setArt({'icon': 'DefaultAddSource.png'})
         xbmcplugin.addDirectoryItem(_handle, 'plugin://plugin.video.yeplaya/?action=newsearch', listitem, False)
 
-        listitem = xbmcgui.ListItem(label=_addon.getLocalizedString(30208))
-        listitem.setArt({'icon': 'DefaultAddonsRecentlyUpdated.png'})
-        xbmcplugin.addDirectoryItem(_handle, get_url(action='search',what=NONE_WHAT,sort=SORTS[1]), listitem, True)
-
-        listitem = xbmcgui.ListItem(label=_addon.getLocalizedString(30209))
-        listitem.setArt({'icon': 'DefaultHardDisk.png'})
-        xbmcplugin.addDirectoryItem(_handle, get_url(action='search',what=NONE_WHAT,sort=SORTS[3]), listitem, True)
-
         if 'true' == _addon.getSetting('random_movie'):
             listitem = xbmcgui.ListItem(label=_addon.getLocalizedString(30446))
             listitem.setArt({'icon': 'DefaultPlaylist.png'})

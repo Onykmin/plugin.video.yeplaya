@@ -38,3 +38,26 @@ def test_browse_sentinel_is_never_stored():
          mock.patch.object(su.xbmcplugin, 'setPluginCategory', lambda *a, **k: None):
         su.search({'what': su.NONE_WHAT})
     assert calls == []
+
+
+def _search_menu_urls(random_movie='false'):
+    import lib.search_ui as su
+    urls = []
+    with mock.patch.object(su, 'revalidate', lambda: 'tok'), \
+         mock.patch.object(su, 'loadsearch', lambda: ['office']), \
+         mock.patch.object(su._addon, 'getSetting',
+                           lambda k: random_movie if k == 'random_movie' else ''), \
+         mock.patch.object(su.xbmcplugin, 'addDirectoryItem',
+                           lambda h, url, li, folder=False: urls.append(url)), \
+         mock.patch.object(su.xbmcplugin, 'endOfDirectory', lambda *a, **k: None), \
+         mock.patch.object(su.xbmcplugin, 'setPluginCategory', lambda *a, **k: None):
+        su.search({})
+    return urls
+
+
+def test_search_menu_has_no_most_recent_or_biggest_browse_entries():
+    """Removed on request: 'Most recent on Webshare' / 'Biggest on Webshare'."""
+    import lib.search_ui as su
+    urls = _search_menu_urls(random_movie='true')
+    assert not any(su.NONE_WHAT in u for u in urls)
+    assert len(urls) == 3  # new search, random movie, one history term
