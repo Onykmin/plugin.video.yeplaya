@@ -24,10 +24,8 @@ ADDONS = [
 
 EXCLUDED_DIRS = {
     '.git', '.github', '.idea', '.vscode', '__pycache__', '.pytest_cache',
-    'tests', 'test-grouping', 'exports', '.claude',
+    'tests', 'exports', '.claude',
     'TestAddon',  # Local Kodi profile scratch data from manual testing
-    'feature-random-episode',  # Dev planning docs, not shipped
-    'docs',  # Dev design/validation docs, not shipped
     '.pipeline',  # Local agent-pipeline handoffs (gitignored), not shipped
     'repository.yeplaya',  # Don't include repo folder in plugin zip
     'zips',  # Don't embed generated repo zips (incl. the plugin zip) in the repo addon zip
@@ -56,10 +54,7 @@ def get_addon_info(addon_path):
 
 def create_addon_zip(addon_path_str):
     """Create zip file for addon"""
-    if addon_path_str == ".":
-        addon_path = REPO_ROOT
-    else:
-        addon_path = REPO_ROOT / addon_path_str
+    addon_path = REPO_ROOT / addon_path_str
 
     if not addon_path.exists():
         print(f"⚠️  Addon {addon_path_str} not found, skipping")
@@ -101,11 +96,7 @@ def generate_addons_xml():
     addons_root = ET.Element("addons")
 
     for addon_path_str in ADDONS:
-        if addon_path_str == ".":
-            addon_path = REPO_ROOT
-        else:
-            addon_path = REPO_ROOT / addon_path_str
-
+        addon_path = REPO_ROOT / addon_path_str
         if not addon_path.exists():
             continue
 
@@ -136,11 +127,7 @@ def generate_addons_xml():
 def copy_addon_xml_to_zips():
     """Copy addon.xml files to zip directories for Kodi compatibility"""
     for addon_path_str in ADDONS:
-        if addon_path_str == ".":
-            addon_path = REPO_ROOT
-        else:
-            addon_path = REPO_ROOT / addon_path_str
-
+        addon_path = REPO_ROOT / addon_path_str
         if not addon_path.exists():
             continue
 

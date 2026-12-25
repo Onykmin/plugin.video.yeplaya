@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """safe_extract_zip: archive members must never land outside the target dir."""
+import shutil
+import subprocess
+import sys
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -45,3 +49,20 @@ def test_corrupt_archive_returns_false(tmp_path, dest):
     bad = tmp_path / 'bad.zip'
     bad.write_text('not a zip')
     assert safe_extract_zip(str(bad), str(dest)) is False
+
+
+@pytest.mark.skipif(not shutil.which('zip'), reason='needs the zip binary')
+def test_build_zip_py_leaves_local_data_out(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    addon = tmp_path / 'plugin.video.yeplaya'
+    addon.mkdir()
+    for name in ('addon.xml', 'build_zip.py', 'build_zip.sh'):
+        shutil.copy(root / name, addon / name)
+    for name in ('main.py', 'TestAddon/settings.xml', '.pipeline/handoff', 'lib/__pycache__/x'):
+        (addon / name).parent.mkdir(parents=True, exist_ok=True)
+        (addon / name).write_text('x')
+    subprocess.run([sys.executable, 'build_zip.py'], cwd=addon, check=True, capture_output=True)
+    built = next((addon / 'exports').glob('*.zip'))
+    with zipfile.ZipFile(built) as zf:
+        names = [n for n in zf.namelist() if not n.endswith('/')]
+    assert sorted(names) == ['plugin.video.yeplaya/addon.xml', 'plugin.video.yeplaya/main.py']
