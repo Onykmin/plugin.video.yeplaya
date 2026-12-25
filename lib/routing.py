@@ -5,20 +5,18 @@
 
 """URL routing logic."""
 
+from urllib.parse import parse_qsl
+
 import xbmc
 from lib.changelog import maybe_show_changelog
 from lib.ui import history, settings, edit_setting, sync_password_mask, menu, info, goto_page
 from lib.search_ui import search, newsearch
-from lib.series_ui import browse_series, browse_season, browse_other, select_version, select_movie_version, show_random_episode_dialog
+from lib.series_ui import browse_series, browse_season, select_version, select_movie_version, show_random_episode_dialog
 from lib.random_movie_ui import show_random_movie_dialog
 from lib.playback import play, download, queue
 from lib.database import db
 from lib.favorites_ui import favorites, add_favorite_action, remove_favorite_action
 
-try:
-    from urllib.parse import parse_qsl
-except ImportError:
-    from urlparse import parse_qsl
 
 def _state_action(params, fn_name):
     """Dispatch a mark_watched / mark_unwatched / clear_resume action."""
@@ -88,8 +86,6 @@ def router(paramstring):
             show_random_episode_dialog(params)
         elif action == 'random_movie':
             show_random_movie_dialog(params)
-        elif action == 'browse_other':
-            browse_other(params)
         elif action == 'queue':
             queue(params)
         elif action == 'history':
@@ -133,6 +129,3 @@ def router(paramstring):
     else:
         menu()
         maybe_show_changelog()
-
-# Start settings monitor
-

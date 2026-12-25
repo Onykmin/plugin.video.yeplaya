@@ -8,69 +8,51 @@ from lib.api import getinfo
 from lib.utils import todict
 
 
+def _streams(info, kind):
+    """The <stream> entries of info[kind] as a list (todict gives one or many)."""
+    section = info.get(kind) or {}
+    if 'stream' not in section:
+        return []
+    streams = section['stream']
+    return streams if isinstance(streams, list) else [streams]
+
+
 def extract_video_info(info):
-    """Extract video metadata from file info dict."""
+    """Resolution and codec of the first video stream."""
     result = {}
-    if 'video' in info and 'stream' in info['video']:
-        streams = info['video']['stream']
-        if not isinstance(streams, list):
-            streams = [streams]
-
-        if streams:
-            video = streams[0]
-            width = video.get('width', '')
-            height = video.get('height', '')
-            if width and height:
-                result['resolution'] = '{0}x{1}'.format(width, height)
-            if 'format' in video:
-                result['video_codec'] = video['format']
-
+    streams = _streams(info, 'video')
+    if streams:
+        video = streams[0]
+        width = video.get('width', '')
+        height = video.get('height', '')
+        if width and height:
+            result['resolution'] = '{0}x{1}'.format(width, height)
+        if 'format' in video:
+            result['video_codec'] = video['format']
     return result
 
 
 def extract_audio_info(info):
-    """Extract audio metadata from file info dict."""
-    result = {}
-    if 'audio' in info and 'stream' in info['audio']:
-        streams = info['audio']['stream']
-        if not isinstance(streams, list):
-            streams = [streams]
-
-        audio_info = []
-        for audio in streams:
-            parts = []
-            if audio.get('language'):
-                parts.append(audio['language'].upper())
-            if audio.get('format'):
-                parts.append(audio['format'])
-            if audio.get('channels'):
-                parts.append('{0}ch'.format(audio['channels']))
-            if parts:
-                audio_info.append(' '.join(parts))
-
-        if audio_info:
-            result['audio'] = ', '.join(audio_info)
-
-    return result
+    """One "LANG FORMAT Nch" entry per audio stream."""
+    audio_info = []
+    for audio in _streams(info, 'audio'):
+        parts = []
+        if audio.get('language'):
+            parts.append(audio['language'].upper())
+        if audio.get('format'):
+            parts.append(audio['format'])
+        if audio.get('channels'):
+            parts.append('{0}ch'.format(audio['channels']))
+        if parts:
+            audio_info.append(' '.join(parts))
+    return {'audio': ', '.join(audio_info)} if audio_info else {}
 
 
 def extract_subtitle_info(info):
-    """Extract subtitle metadata from file info dict."""
-    result = {}
-    if 'subtitle' in info and 'stream' in info['subtitle']:
-        streams = info['subtitle']['stream']
-        if not isinstance(streams, list):
-            streams = [streams]
-
-        sub_langs = []
-        for sub in streams:
-            if sub.get('language'):
-                sub_langs.append(sub['language'].upper())
-
-        if sub_langs:
-            result['subtitles'] = ', '.join(sub_langs)
-
-    return result
+    """Languages of the subtitle streams."""
+    langs = [sub['language'].upper() for sub in _streams(info, 'subtitle')
+             if sub.get('language')]
+    return {'subtitles': ', '.join(langs)} if langs else {}
 
 
 def enrich_file_metadata(file_dict, ident, token):

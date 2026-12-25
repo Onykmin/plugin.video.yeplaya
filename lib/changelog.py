@@ -6,8 +6,7 @@
 """After-update changelog dialog.
 
 Shows the current addon version's <news> section once, the first time the
-root menu is invoked after an update. Fresh installs and opt-out are silent
-(see addon-level product decisions D1-D3 in the routing hook caller).
+root menu is invoked after an update. Fresh installs and opt-out are silent.
 """
 
 import os

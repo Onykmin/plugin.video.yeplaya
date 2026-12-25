@@ -109,12 +109,9 @@ def login():
     xml = parse_xml(response.content)
     if is_ok(xml):
         salt = xml.find('salt').text
-        try:
-            encrypted_pass = hashlib.sha1(md5crypt(password.encode('utf-8'), salt.encode('utf-8'))).hexdigest()
-            pass_digest = hashlib.md5(username.encode('utf-8') + REALM + encrypted_pass.encode('utf-8')).hexdigest()
-        except TypeError:
-            encrypted_pass = hashlib.sha1(md5crypt(password.encode('utf-8'), salt.encode('utf-8')).encode('utf-8')).hexdigest()
-            pass_digest = hashlib.md5(username.encode('utf-8') + REALM.encode('utf-8') + encrypted_pass.encode('utf-8')).hexdigest()
+        crypted = md5crypt(password.encode('utf-8'), salt.encode('utf-8'))
+        encrypted_pass = hashlib.sha1(crypted.encode('utf-8')).hexdigest()
+        pass_digest = hashlib.md5((username + REALM + encrypted_pass).encode('utf-8')).hexdigest()
         response = api('login', {'username_or_email': username, 'password': encrypted_pass, 'digest': pass_digest, 'keep_logged_in': 1})
         if response is None:
             return
@@ -123,46 +120,28 @@ def login():
             token = xml.find('token').text
             _addon.setSetting('token', token)
             return token
-        else:
-            popinfo(_addon.getLocalizedString(30102), icon=xbmcgui.NOTIFICATION_ERROR, sound=True)
-            _addon.openSettings()
-    else:
-        popinfo(_addon.getLocalizedString(30102), icon=xbmcgui.NOTIFICATION_ERROR, sound=True)
-        _addon.openSettings()
-
-
-def clear_token_cache():
-    """Clear module-level token cache on invalidation."""
-    _addon.setSetting('token', '')
+    popinfo(_addon.getLocalizedString(30102), icon=xbmcgui.NOTIFICATION_ERROR, sound=True)
+    _addon.openSettings()
 
 
 def revalidate():
-    """Revalidate token or login if needed."""
+    """Return a working token, logging in if needed, else None."""
     from lib.utils import popinfo
 
-    max_attempts = 3
-    for attempt in range(max_attempts):
-        token = _addon.getSetting('token')
-        if len(token) == 0:
-            if not login():
-                return None
-            token = _addon.getSetting('token')
-
+    for _ in range(3):
+        token = _addon.getSetting('token') or login()
+        if not token:
+            return None
         response = api('user_data', {'wst': token})
         if response is None:
             return None
         xml = parse_xml(response.content)
         if is_ok(xml):
-            vip = xml.find('vip').text
-            if vip != '1':
+            if xml.find('vip').text != '1':
                 popinfo(_addon.getLocalizedString(30103), icon=xbmcgui.NOTIFICATION_WARNING)
             return token
-        else:
-            # Token invalid (401-like), clear cache and retry
-            clear_token_cache()
-            if attempt == max_attempts - 1:
-                # Last attempt failed
-                return None
+        # Token rejected: forget it and log in again.
+        _addon.setSetting('token', '')
     return None
 
 
@@ -173,24 +152,16 @@ def getinfo(ident, wst):
     if not validate_ident(ident):
         xbmc.log("yeplaya: Invalid ident in getinfo", xbmc.LOGERROR)
         return None
-    response = api('file_info', {'ident': ident, 'wst': wst})
-    if response is None:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
-        return None
-    xml = parse_xml(response.content)
-    ok = is_ok(xml)
-    if not ok:
-        response = api('file_info', {'ident': ident, 'wst': wst, 'maybe_removed': 'true'})
+    # A removed file is only described when asked for explicitly.
+    for extra in ({}, {'maybe_removed': 'true'}):
+        response = api('file_info', dict({'ident': ident, 'wst': wst}, **extra))
         if response is None:
-            popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
-            return None
+            break
         xml = parse_xml(response.content)
-        ok = is_ok(xml)
-    if ok:
-        return xml
-    else:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
-        return None
+        if is_ok(xml):
+            return xml
+    popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+    return None
 
 
 def getlink(ident, wst, dtype='video_stream'):
@@ -200,7 +171,7 @@ def getlink(ident, wst, dtype='video_stream'):
     if not validate_ident(ident):
         xbmc.log("yeplaya: Invalid ident in getlink", xbmc.LOGERROR)
         return None
-    # UUID experiment
+    # Webshare wants a stable per-device id.
     duuid = _addon.getSetting('duuid')
     if not duuid:
         duuid = str(uuid.uuid4())

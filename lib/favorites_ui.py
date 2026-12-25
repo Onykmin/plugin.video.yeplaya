@@ -90,9 +90,8 @@ def _click_url(entry):
 
 def _remove_url(entry):
     t = entry.get('type')
-    if t == 'search':
-        return get_url(action='remove_favorite', type=t, key=entry.get('query', ''))
-    return get_url(action='remove_favorite', type=t, key=entry.get('canonical_key', ''))
+    key_field = 'query' if t == 'search' else 'canonical_key'
+    return get_url(action='remove_favorite', type=t, key=entry.get(key_field, ''))
 
 
 def favorites(params):
@@ -203,16 +202,9 @@ def add_favorite_context_entry(entry):
         )
 
     url_params = {'action': 'add_favorite', 'type': t, 'key': key}
-    if entry.get('display_name'):
-        url_params['display_name'] = entry['display_name']
-    if entry.get('search_query'):
-        url_params['search_query'] = entry['search_query']
-    if entry.get('category'):
-        url_params['category'] = entry['category']
-    if entry.get('sort'):
-        url_params['sort'] = entry['sort']
-    if entry.get('year'):
-        url_params['year'] = str(entry['year'])
+    for field in ('display_name', 'search_query', 'category', 'sort', 'year'):
+        if entry.get(field):
+            url_params[field] = entry[field]
     return (
         _addon.getLocalizedString(_STR_ADD_FAV),
         'RunPlugin(' + get_url(**url_params) + ')'

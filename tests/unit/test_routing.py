@@ -15,7 +15,7 @@ from lib.routing import router
 HANDLERS = {
     'search': 'search', 'newsearch': 'newsearch',
     'browse_series': 'browse_series', 'browse_season': 'browse_season',
-    'browse_other': 'browse_other', 'select_version': 'select_version',
+    'select_version': 'select_version',
     'select_movie_version': 'select_movie_version',
     'random_episode': 'show_random_episode_dialog',
     'random_movie': 'show_random_movie_dialog',

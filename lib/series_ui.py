@@ -12,15 +12,15 @@ import xbmcgui
 import xbmcplugin
 
 from lib.api import revalidate
-from lib.utils import get_url, popinfo, tolistitem, get_handle, get_addon, set_webshare_id, set_video_info, apply_playback_state
-from lib.state import state_key_for, build_mv_state_key, get_states, resolve_state_key
+from lib.utils import get_url, popinfo, tolistitem, get_handle, get_addon, set_webshare_id, apply_playback_state
+from lib.state import state_key_for, build_mv_state_key, resolve_state_key
 from lib.keys import normalize_series_key, normalize_movie_key, identity_set
 from lib.parsing import parse_quality_metadata
 from lib.cache import get_or_fetch_grouped, save_random_played, load_random_played
 from lib.grouping import deduplicate_versions, _safe_size
 from lib.metadata import enrich_file_metadata
 from lib.logging import log_debug
-from lib.playback import toqueue, resolve_and_play
+from lib.playback import resolve_and_play
 from lib.ui import _build_version_metadata
 
 _handle = get_handle()
@@ -34,20 +34,32 @@ def _resolve_drifted_key(bucket, stored_key, fav_display_name, normalize):
     the next, so a favorite's stored key may be absent from the current
     `bucket` (grouped['series'] or grouped['movies']). Resolution order:
 
-    1. Normalized-key equality — the same identity the favorites/state layers
-       use; collapses dual-name prefix drift (e.g. "mestecko|south park" and
-       "tucnak|south park" both normalize to "south park").
+    1. The key itself.
     2. An alias — a key the live group was merged from (its `aliases`), i.e. a
        key an older, order-dependent merge may have chosen as the survivor.
-    3. Case-insensitive EXACT display_name match — last resort for the case
+    3. The same '|' parts in another order.
+    4. Normalized-key equality — the same identity the favorites/state layers
+       use; collapses dual-name prefix drift (e.g. "mestecko|south park" and
+       "tucnak|south park" both normalize to "south park"). It comes after the
+       above: "povstalci|star wars" must not open plain "star wars".
+    5. Normalized identity of an alias.
+    6. Case-insensitive EXACT display_name match — last resort for the case
        where the aliases differ so much the normalized keys can't bridge.
 
     Substring matching is deliberately NOT used: it wrongly conflated sibling
     titles like "Panic" and "Panic at the Disco". Returns the matched live key,
     or the original stored_key if nothing matches.
     """
-    if not bucket:
+    if not bucket or stored_key in bucket:
         return stored_key
+    if stored_key:
+        for k, v in bucket.items():
+            if stored_key in (v.get('aliases') or ()):
+                return k
+        parts = sorted(stored_key.split('|'))
+        for k in bucket:
+            if sorted(k.split('|')) == parts:
+                return k
     target_norm = normalize(stored_key) if stored_key else None
     if target_norm:
         for k in bucket:
@@ -66,6 +78,17 @@ def _resolve_drifted_key(bucket, stored_key, fav_display_name, normalize):
     return stored_key
 
 
+def _add_random_episode_row(label_id, **url_params):
+    listitem = xbmcgui.ListItem(label=_addon.getLocalizedString(label_id))
+    listitem.setArt({'icon': 'DefaultTVShows.png'})
+    # Deliberately NO IsPlayable property ('false' is not the same and broke the
+    # dialog). With IsPlayable='true' Kodi treats the click as playback and, as
+    # nothing gets resolved, tears the playlist down - killing the episode
+    # _play_via_handoff had just started.
+    xbmcplugin.addDirectoryItem(_handle, get_url(action='random_episode', **url_params),
+                                listitem, False)
+
+
 def browse_series(params):
     """Display seasons for selected series."""
     series_name = params.get('series')
@@ -77,11 +100,9 @@ def browse_series(params):
     xbmcplugin.setContent(_handle, 'seasons')
 
     token = revalidate()
-    cache_key, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
+    _, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
 
-    # A favorite's stored canonical_key may have drifted out of the current
-    # grouping (dual-name detection). Resolve it to a live bucket key via the
-    # shared normalized-key / exact-name resolver.
+    # A favorite's stored key may have drifted out of the current grouping.
     if grouped and series_name not in grouped.get('series', {}):
         series_name = _resolve_drifted_key(
             grouped.get('series', {}), series_name,
@@ -95,24 +116,8 @@ def browse_series(params):
     series_data = grouped['series'][series_name]
 
     if 'true' == _addon.getSetting('random_episode') and series_data.get('total_episodes', 0) > 0:
-        listitem = xbmcgui.ListItem(label=_addon.getLocalizedString(30434))
-        listitem.setArt({'icon': 'DefaultTVShows.png'})
-        # NO IsPlayable property at all — deliberately, and note that absent
-        # is NOT the same as 'false' (which was tried and broke the dialog).
-        # This row opens a dialog; it resolves nothing. With
-        # IsPlayable='true' Kodi treats the click as a playback request
-        # (kodi.log: "OnPlayMedia ...?action=random_episode"), puts the row
-        # in a playlist, and when the script exits without ever calling
-        # setResolvedUrl it tears that playlist down — "Playlist Player:
-        # skipping unplayable item" — killing the episode _play_via_handoff
-        # had just started. is_folder=False alone is the right declaration
-        # for a dialog action: Kodi still routes it through PlayMedia (see
-        # lib/favorites_ui.py:112, which sets no IsPlayable either) without
-        # demanding a resolved stream.
-        url = get_url(action='random_episode', series=series_name,
-                     what=params['what'], category=params.get('category'),
-                     sort=params.get('sort'))
-        xbmcplugin.addDirectoryItem(_handle, url, listitem, False)
+        _add_random_episode_row(30434, series=series_name, what=params['what'],
+                                category=params.get('category'), sort=params.get('sort'))
 
     for season_num in sorted(series_data['seasons'].keys()):
         episodes = series_data['seasons'][season_num]
@@ -136,11 +141,6 @@ def browse_series(params):
 def browse_season(params):
     """Display episodes for selected season."""
     token = revalidate()
-    updateListing = False
-
-    if 'toqueue' in params:
-        toqueue(params['toqueue'], token)
-        updateListing = True
 
     series_name = params['series']
     try:
@@ -156,7 +156,7 @@ def browse_season(params):
         _addon.getLocalizedString(30404).format(series_name, season_num))
     xbmcplugin.setContent(_handle, 'episodes')
 
-    cache_key, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
+    _, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
 
     if grouped and series_name in grouped.get('series', {}):
         series_data = grouped['series'][series_name]
@@ -165,24 +165,8 @@ def browse_season(params):
             episodes_dict = series_data['seasons'][season_num]
 
             if 'true' == _addon.getSetting('random_episode') and episodes_dict:
-                listitem = xbmcgui.ListItem(label=_addon.getLocalizedString(30435))
-                listitem.setArt({'icon': 'DefaultTVShows.png'})
-                # NO IsPlayable property at all — deliberately, and note that absent
-                # is NOT the same as 'false' (which was tried and broke the dialog).
-                # This row opens a dialog; it resolves nothing. With
-                # IsPlayable='true' Kodi treats the click as a playback request
-                # (kodi.log: "OnPlayMedia ...?action=random_episode"), puts the row
-                # in a playlist, and when the script exits without ever calling
-                # setResolvedUrl it tears that playlist down — "Playlist Player:
-                # skipping unplayable item" — killing the episode _play_via_handoff
-                # had just started. is_folder=False alone is the right declaration
-                # for a dialog action: Kodi still routes it through PlayMedia (see
-                # lib/favorites_ui.py:112, which sets no IsPlayable either) without
-                # demanding a resolved stream.
-                url = get_url(action='random_episode', series=series_name,
-                             season=season_num, what=params['what'],
-                             category=category, sort=sort_val)
-                xbmcplugin.addDirectoryItem(_handle, url, listitem, False)
+                _add_random_episode_row(30435, series=series_name, season=season_num,
+                                        what=params['what'], category=category, sort=sort_val)
 
             for ep_num in sorted(episodes_dict.keys()):
                 versions = episodes_dict[ep_num]
@@ -222,6 +206,7 @@ def browse_season(params):
                         'series_name': series_name,
                         'season': season_num,
                         'episode': ep_num,
+                        'idents': [v.get('ident') for v in versions],
                         'legacy_movie_key': next(
                             (v['legacy_movie_key'] for v in versions if v.get('legacy_movie_key')), None),
                     }, series_data.get('aliases'))
@@ -244,22 +229,15 @@ def browse_season(params):
 
                     xbmcplugin.addDirectoryItem(_handle, url, listitem, False)
 
-    xbmcplugin.endOfDirectory(_handle, updateListing=updateListing)
+    xbmcplugin.endOfDirectory(_handle)
 
 
 def _rank_versions(versions):
     """Order versions best-first: file size, then quality score as tiebreak.
 
-    Size-first is deliberate and is the long-standing pick-variant order the
-    episode and movie dialogs have always used — biggest file wins, quality
-    score only separates equal-size entries. Note this differs from
-    grouping._version_sort_key, which ranks quality first; that one feeds the
-    grouping/merge passes, not the user-facing pick lists.
-
-    `quality_meta` is populated for EVERY entry before sorting — reading it
-    lazily during the sort would silently fall back to the default score of 50
-    and produce a garbage tiebreak. Scores come from the filename via
-    parse_quality_metadata, so ranking costs no API call.
+    Size-first is the pick lists' long-standing order; it deliberately differs
+    from grouping._version_sort_key (quality first), which feeds merging.
+    `quality_meta` comes from the filename, so ranking costs no API call.
     """
     for v in versions:
         if 'quality_meta' not in v:
@@ -273,16 +251,10 @@ def _rank_versions(versions):
 
 
 def _prepare_episode_versions(versions, token):
-    """Rank the list best-first, then enrich the top entries.
+    """Rank in place, then enrich the top five (one API call each).
 
-    Shared by the episode version picker, the movie version picker, and the
-    random-episode dialog's "pick version" branch — despite the name, this
-    is not episode-exclusive. Expects an already-deduplicated list and
-    ranks/sorts it in place, mirroring the pick-variant ordering used by all
-    three. Ranking happens BEFORE enrichment so the API budget is spent on
-    the five genuinely-best versions rather than whichever five the API
-    happened to return first. Enrichment hits the API, so callers only invoke
-    this when the user has actually asked to see the version list.
+    Used by both version pickers (episode and movie) and the random dialog, on
+    an already-deduplicated list, only once the user asks to see it.
     """
     _rank_versions(versions)
 
@@ -295,13 +267,7 @@ def _prepare_episode_versions(versions, token):
 
 
 def _enrich_displayed_version(file_dict, token):
-    """Fetch real track metadata for the one version shown on the Play row.
-
-    Only the displayed version is enriched — never the whole list — so the
-    cost is a single getinfo per pick. `enrich_file_metadata` already logs
-    and swallows its own failures, so a miss just leaves the row rendering
-    from filename-parsed `quality_meta`.
-    """
+    """Fetch track metadata for the one version shown on the Play row."""
     if not file_dict or 'file_info' in file_dict:
         return
     try:
@@ -323,9 +289,9 @@ def _build_version_listitems(versions):
     return listitems
 
 
-def show_version_dialog(params):
+def select_version(params):
     """Show popup dialog to select episode version."""
-    log_debug('show_version_dialog called with params: {}'.format(params))
+    log_debug('select_version called with params: {}'.format(params))
     token = revalidate()
     log_debug('token: {}'.format('OK' if token else 'NONE'))
 
@@ -339,7 +305,7 @@ def show_version_dialog(params):
         return
     log_debug('Looking for: {} S{}E{}'.format(series_name, season_num, episode_num))
 
-    cache_key, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
+    _, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
     log_debug('grouped keys: {}'.format(grouped.keys() if grouped else 'EMPTY'))
 
     versions = []
@@ -352,8 +318,7 @@ def show_version_dialog(params):
 
     if not versions:
         xbmcgui.Dialog().ok(_addon.getLocalizedString(30407), _addon.getLocalizedString(30408))
-        # Non-folder/IsPlayable contract: must call setResolvedUrl(False)
-        # on every error path or Kodi shows "Couldn't play item" spinner.
+        # IsPlayable row: every error path must resolve as failed.
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
 
@@ -379,11 +344,6 @@ def show_version_dialog(params):
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
 
 
-def select_version(params):
-    """Backward compatibility - redirect to show_version_dialog."""
-    show_version_dialog(params)
-
-
 def select_movie_version(params):
     """Show version selection dialog for movies."""
     token = revalidate()
@@ -393,9 +353,9 @@ def select_movie_version(params):
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
 
-    cache_key, grouped = get_or_fetch_grouped(params, token, check_key=movie_key, check_type='movies')
+    _, grouped = get_or_fetch_grouped(params, token, check_key=movie_key, check_type='movies')
 
-    # Drifted canonical_key fallback — see browse_series for context.
+    # Drifted canonical_key fallback — see browse_series.
     if grouped and movie_key not in grouped.get('movies', {}):
         movie_key = _resolve_drifted_key(
             grouped.get('movies', {}), movie_key,
@@ -403,7 +363,6 @@ def select_movie_version(params):
 
     if not grouped or movie_key not in grouped.get('movies', {}):
         xbmcgui.Dialog().ok(_addon.getLocalizedString(30407), _addon.getLocalizedString(30409))
-        # Non-folder/IsPlayable contract: setResolvedUrl(False) on error.
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
 
@@ -413,15 +372,7 @@ def select_movie_version(params):
 
     versions = deduplicate_versions(versions)
     versions = _prepare_episode_versions(versions, token)
-
-    listitems = []
-    for file_dict in versions:
-        label = file_dict.get('name', 'Unknown')
-        meta_parts = _build_version_metadata(file_dict)
-        listitem = xbmcgui.ListItem(label=label)
-        if meta_parts:
-            listitem.setLabel2(' | '.join(meta_parts))
-        listitems.append(listitem)
+    listitems = _build_version_listitems(versions)
 
     dialog = xbmcgui.Dialog()
     selected = dialog.select(display_name, listitems, useDetails=True)
@@ -455,10 +406,7 @@ def _flatten_episode_keys(series_data, season_num=None):
 def _pick_random(all_keys, excluded):
     """Pick a uniformly-random unseen key. Returns (key, exhausted).
 
-    Uniform over the flattened episode list, so every episode is equally
-    likely regardless of how many episodes its season has. Never mutates
-    `excluded` and never auto-resets it — the caller decides whether to
-    offer "Start over" (see show_random_episode_dialog).
+    Never resets `excluded`: the caller offers "Start over" instead.
     """
     remaining = [k for k in all_keys if k not in excluded]
     if not remaining:
@@ -507,19 +455,23 @@ def _random_scope(series_name, season_num):
     return '{0}|{1}'.format(series_name, 'all' if season_num is None else season_num)
 
 
-def _random_next_extra(params, season_num):
-    """Extra play-URL params that let a natural end continue the random chain.
-
-    Empty when `random_episode_next` is Off/unset/invalid, so the URL (and the
-    Kodi resume bookmark keyed on it) is unchanged for the default setting.
-    `what`/`category`/`sort` rebuild the grouped data in the next process;
-    `rseason` keeps a season-scoped pick inside that season.
-    """
+def _random_next_mode():
+    """`random_episode_next` setting: 1 = ask, 2 = autoplay, 0 = off/unset."""
     try:
         mode = int(_addon.getSetting('random_episode_next'))
     except (ValueError, TypeError):
-        return {}
-    if mode not in (1, 2):
+        return 0
+    return mode if mode in (1, 2) else 0
+
+
+def _random_next_extra(params, season_num):
+    """Extra play-URL params that let a natural end continue the random chain.
+
+    Empty when the setting is off, so the URL (and the Kodi resume bookmark
+    keyed on it) is unchanged by default. `what`/`category`/`sort` rebuild the
+    grouping in the next process; `rseason` keeps a season-scoped chain.
+    """
+    if not _random_next_mode():
         return {}
     extra = {'rnd': '1', 'what': params.get('what'), 'category': params.get('category'),
              'sort': params.get('sort'), 'rseason': season_num}
@@ -527,62 +479,15 @@ def _random_next_extra(params, season_num):
 
 
 def _play_via_handoff(version, series_name=None, season=None, episode=None, extra=None):
-    """Play `version` through the normal `play` action instead of resolving it
-    against the picker's own URL.
+    """Play `version` through the normal `play` action via PlayMedia.
 
-    Kodi's player writes a type=1 resume bookmark AT STOP TIME, keyed on the
-    URL that initiated playback. Calling resolve_and_play() from here made
-    that URL the PICKER's (?action=random_episode&series=...), so:
+    Kodi keys its resume bookmark on the URL that started playback, so
+    resolving against the picker's URL collapsed every episode onto one
+    bookmark. Do NOT also call setResolvedUrl(False): the failed resolve lands
+    in the same playlist and Kodi tears it down, killing the new playback.
 
-      - every episode ever played via the picker collapsed onto ONE bookmark
-        (verified in MyVideos131.db: 454s/1277s against
-        ?action=random_episode&series=south+park), and
-      - re-entering the picker matched it and offered "Continue watching".
-
-    Setting ResumeTime/playcount on the picker ListItem cannot fix this —
-    those only affect how the row is DRAWN, not what the player persists
-    later. The fix is to not be the playing URL at all: resolve this
-    invocation away and hand off to ?action=play&ident=...&name=..., the
-    same per-episode URL every other list in this addon uses (see
-    lib/ui.py:116, lib/search_ui.py:143, lib/series_ui.py:682). Kodi then
-    writes the bookmark against the episode, which is what makes resume
-    correct rather than merely absent.
-
-    Does NOT call setResolvedUrl(False) first, unlike
-    lib.random_movie_ui._run_search. That helper hands off with
-    Container.Update, which only navigates a list, so a failed resolve
-    alongside it is harmless. PlayMedia starts PLAYBACK, and the failed
-    resolve lands in the same playlist — Kodi then tears the playlist down
-    while cleaning up the "unplayable" item and kills the episode that just
-    started. Measured in kodi.log:
-
-        11:56:21.644 VideoPlayer::OpenFile: ...?action=play&ident=ZNOQxOqPRe
-        11:56:21.655 Playlist Player: skipping unplayable item: 0,
-                     path [...?action=random_episode&series=south+park]
-        11:56:21.835 getTime failed: Kodi is not playing any media file
-
-    So: issue PlayMedia only. main.py's outer handler closes an unresolved
-    resolve-action handle on the way out (see its _RESOLVE_ACTIONS branch),
-    and PlayMedia's own playback is what the user actually waits on.
-
-    series_name/season/episode are REQUIRED for correct state tracking, not
-    decoration. play() rebuilds the state key from the URL query
-    (lib/playback.py:83-85 -> lib/state.py:165), and state_key_for needs all
-    three to emit an "ep:<series>|S..E.." key; with only `ident` it falls
-    through to lib/state.py:178's "file:{ident}" fallback. That was a real
-    regression: the plugin's own state.db held three ep: rows from the
-    pre-handoff path and then a file:73SMhvX92X row for the same class of
-    playback. A file: key bypasses lib/keys.py's dual-name normalization, so
-    watched/resume stop following an episode across re-groupings or across a
-    different version (different ident) of the same episode.
-
-    This is the URL shape ordinary episode rows already build — see
-    lib/series_ui.py:201-204 — so the picker now matches the rest of the
-    addon rather than using a shorter, lossier form. The args default to None
-    and get_url drops None values (lib/utils.py:97,106-107), so omitting them
-    yields a byte-identical URL to the old form.
-
-    `extra` (dict) is merged into the URL query; None/empty leaves it unchanged.
+    series/season/episode are required for tracking: without all three play()
+    records a `file:` key that doesn't follow the episode across versions.
     """
     url = get_url(action='play', ident=version['ident'], name=version['name'],
                   series=series_name, season=season, episode=episode, **(extra or {}))
@@ -592,10 +497,8 @@ def _play_via_handoff(version, series_name=None, season=None, episode=None, extr
 def show_random_episode_dialog(params):
     """Pick a random episode and offer Play / Reroll / Cancel in one dialog.
 
-    Series-wide when no `season` param is present, otherwise restricted to
-    that season. Repeat avoidance is an in-memory exclusion set living only
-    for this loop (one Kodi menu action = one process), so backing out and
-    re-entering deliberately starts fresh.
+    Series-wide without a `season` param, otherwise that season only. Repeat
+    avoidance lives only for this process, so re-entering starts fresh.
     """
     log_debug('show_random_episode_dialog called with params: {}'.format(params))
     token = revalidate()
@@ -608,12 +511,12 @@ def show_random_episode_dialog(params):
 
     try:
         season_num = int(params['season']) if 'season' in params else None
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError):
         popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
 
-    cache_key, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
+    _, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
 
     if not grouped or series_name not in grouped.get('series', {}):
         popinfo(_addon.getLocalizedString(30431), icon=xbmcgui.NOTIFICATION_WARNING)
@@ -679,15 +582,9 @@ def _random_picker_loop(series_name, display_name, series_data, all_keys, exclud
             if not versions:
                 popinfo(_addon.getLocalizedString(30440), icon=xbmcgui.NOTIFICATION_WARNING)
                 continue
-            # deduplicate_versions preserves API order and does not rank, so
-            # [0] would otherwise be arbitrary — rank (filename-based, no API
-            # call) before picking the Play row's version.
             _rank_versions(versions)
             shown_versions = versions
             shown_best, shown_season, shown_ep = versions[0], s_num, e_num
-            # Enrich just the displayed version so the Play row's label2 shows
-            # real audio/subtitle tracks (lib/ui.py gates those on file_info).
-            # One getinfo per pick; the inner redraw loop never re-enriches.
             _enrich_displayed_version(shown_best, token)
             pool_state = 'reroll' if len(all_keys) > 1 else 'none'
 
@@ -744,11 +641,8 @@ def continue_random_episode(params):
 
 
 def _continue_random_episode(params):
-    try:
-        mode = int(_addon.getSetting('random_episode_next'))
-    except (ValueError, TypeError):
-        return
-    if mode not in (1, 2):
+    mode = _random_next_mode()
+    if not mode:
         return
 
     series_name = params.get('series')
@@ -760,7 +654,7 @@ def _continue_random_episode(params):
     if not token:
         popinfo(_addon.getLocalizedString(30102), icon=xbmcgui.NOTIFICATION_ERROR)
         return
-    cache_key, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
+    _, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
     if not grouped or series_name not in grouped.get('series', {}):
         popinfo(_addon.getLocalizedString(30431), icon=xbmcgui.NOTIFICATION_WARNING)
         return
@@ -801,93 +695,3 @@ def _continue_random_episode(params):
     _rank_versions(versions)
     save_random_played(_random_scope(series_name, season_num), excluded)
     _play_via_handoff(versions[0], series_name, picked[0], picked[1], extra=extra or None)
-
-
-def browse_other(params):
-    """Display movies and ungrouped files from search."""
-    token = revalidate()
-    updateListing = False
-
-    if 'toqueue' in params:
-        toqueue(params['toqueue'], token)
-        updateListing = True
-
-    xbmcplugin.setPluginCategory(_handle, 'Other files')
-    xbmcplugin.setContent(_handle, 'files')
-
-    cache_key, grouped = get_or_fetch_grouped(params, token)
-
-    if grouped and grouped.get('movies'):
-        listitem = xbmcgui.ListItem(label='[B]{}[/B]'.format(_addon.getLocalizedString(30410)))
-        listitem.setArt({'icon': 'DefaultMovies.png'})
-        xbmcplugin.addDirectoryItem(_handle, get_url(action='separator'), listitem, False)
-
-        # Prime playback state for all movie rows in one batched query so
-        # per-row apply_playback_state hits the in-memory cache (one SELECT
-        # instead of one per movie).
-        get_states([build_mv_state_key(k) for k in grouped['movies'].keys()])
-
-        # Sort movies: most versions first (best match), then by year desc
-        for canonical_key in sorted(grouped['movies'].keys(),
-                                    key=lambda k: (-len(grouped['movies'][k].get('versions', [])),
-                                                   -grouped['movies'][k].get('year', 0))):
-            movie_data = grouped['movies'][canonical_key]
-            versions = movie_data['versions']
-            year = movie_data['year']
-            display_name = movie_data['display_name']
-
-            label = f"{display_name} ({year})"
-            if len(versions) > 1:
-                version_word = _addon.getLocalizedString(30419)
-                label += f" [{len(versions)} {version_word}]"
-
-            listitem = xbmcgui.ListItem(label=label)
-            listitem.setArt({'icon': 'DefaultVideo.png'})
-
-            if movie_data.get('plot'):
-                set_video_info(listitem, {'plot': movie_data['plot']})
-
-            state_key = resolve_state_key({'canonical_key': canonical_key},
-                                          movie_data.get('aliases'))
-            state_cmds = apply_playback_state(listitem, state_key)
-            if state_cmds:
-                listitem.addContextMenuItems(state_cmds)
-            if len(versions) == 1:
-                listitem.setProperty('IsPlayable', 'true')
-                set_webshare_id(listitem, versions[0]['ident'])
-                url = get_url(action='play', ident=versions[0]['ident'],
-                             name=versions[0]['name'], movie_key=canonical_key)
-                xbmcplugin.addDirectoryItem(_handle, url, listitem, False)
-            else:
-                listitem.setProperty('IsPlayable', 'true')
-                set_webshare_id(listitem, versions[0]['ident'])
-                url = get_url(
-                    action='select_movie_version',
-                    movie_key=canonical_key,
-                    what=params['what'],
-                    category=params.get('category', ''),
-                    sort=params.get('sort', '')
-                )
-                xbmcplugin.addDirectoryItem(_handle, url, listitem, False)
-
-    if grouped and grouped.get('non_series'):
-        if grouped.get('movies'):
-            listitem = xbmcgui.ListItem(label='[B]{}[/B]'.format(_addon.getLocalizedString(30411)))
-            listitem.setArt({'icon': 'DefaultFolder.png'})
-            xbmcplugin.addDirectoryItem(_handle, get_url(action='separator'), listitem, False)
-
-        for file_data in grouped['non_series']:
-            commands = []
-            commands.append((
-                _addon.getLocalizedString(30214),
-                'Container.Update(' + get_url(action='browse_other',
-                    what=params['what'], toqueue=file_data['ident']) + ')'
-            ))
-
-            listitem = tolistitem(file_data, commands)
-            xbmcplugin.addDirectoryItem(_handle,
-                get_url(action='play', ident=file_data['ident'],
-                       name=file_data['name']),
-                listitem, False)
-
-    xbmcplugin.endOfDirectory(_handle, updateListing=updateListing)

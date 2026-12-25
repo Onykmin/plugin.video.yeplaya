@@ -7,13 +7,7 @@
 
 import re
 
-try:
-    from unidecode import unidecode
-except ImportError:
-    import unicodedata
-    def unidecode(text):
-        normalized = unicodedata.normalize('NFKD', text)
-        return ''.join([c for c in normalized if not unicodedata.combining(c)])
+from lib.search import unidecode
 
 # All known variants → 2-letter ISO 639-1 code
 LANG_MAP = {

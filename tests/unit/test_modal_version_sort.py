@@ -69,7 +69,7 @@ def test_episode_modal_size_breaks_quality_ties():
     grouped = {'series': {'show': {'display_name': 'Show',
                                    'seasons': {1: {1: versions}}}}}
     params = {'series': 'show', 'season': '1', 'episode': '1', 'what': 'q'}
-    labels = _capture_select_order(grouped, params, series_ui.show_version_dialog)
+    labels = _capture_select_order(grouped, params, series_ui.select_version)
     assert labels == ['big_1080p.mkv', 'mid_1080p.mkv', 'small_720p.mkv'], labels
 
 
@@ -100,7 +100,7 @@ def test_episode_modal_size_beats_quality():
     grouped = {'series': {'show': {'display_name': 'Show',
                                    'seasons': {1: {1: versions}}}}}
     params = {'series': 'show', 'season': '1', 'episode': '1', 'what': 'q'}
-    labels = _capture_select_order(grouped, params, series_ui.show_version_dialog)
+    labels = _capture_select_order(grouped, params, series_ui.select_version)
     assert labels == [
         'Show.S01E01.720p.x264.mkv',
         'Show.S01E01.1080p.WEB-DL.x264.mkv',

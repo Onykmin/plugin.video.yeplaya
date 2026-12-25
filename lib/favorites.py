@@ -27,6 +27,11 @@ MAX_FAVORITES = 200
 
 _VALID_TYPES = ('search', 'series', 'movie')
 
+# canonical_key drifts across fetches (dual-name detection emits a different
+# pipe-prefix depending on which alias files are present), so identity is the
+# normalized form, the same one playback state uses. Movie keys keep |year.
+_NORMALIZERS = {'series': normalize_series_key, 'movie': normalize_movie_key}
+
 # Per-process in-memory cache. Reset on each Kodi addon invocation
 # (matches Kodi lifecycle), so cross-process staleness is not possible.
 _cached_items = None
@@ -42,39 +47,20 @@ def _favorites_path():
     return os.path.join(profile_dir(), FAVORITES)
 
 
-def _normalize_canonical(type_, canonical_key):
-    """Normalized identity for a series/movie canonical_key.
-
-    canonical_key drifts across fetches (dual-name detection emits a different
-    pipe-prefix depending on which alias files are present). Comparing the
-    NORMALIZED form — the same function the playback-state layer uses — makes
-    add/remove/is_favorited drift-resistant and removes the reliance on the
-    volatile display_name. Movie keys keep their trailing |year so different-
-    year releases of the same title stay distinct (no wrong-year removal).
-    """
-    if not canonical_key:
-        return canonical_key
-    if type_ == 'series':
-        return normalize_series_key(canonical_key)
-    if type_ == 'movie':
-        return normalize_movie_key(canonical_key)
-    return canonical_key
+def _target_key(type_, key):
+    """Identity tuple for a (type, raw canonical_key or query)."""
+    if type_ == 'search':
+        # Like search history: 'Avatar' and 'avatar' are one favorite.
+        return ('search', _normalize(key or ''))
+    if type_ in _NORMALIZERS:
+        return (type_, _NORMALIZERS[type_](key))
+    return None
 
 
 def _entry_key(entry):
-    """Return the dedup/identity key for an entry: (type, normalized-key).
-
-    Search favorites key on the user-typed query (stable). Series/movie key on
-    the normalized canonical_key so dual-name drift collapses to one identity.
-    """
+    """Identity tuple of a stored entry."""
     t = entry.get('type')
-    if t == 'search':
-        # Normalize like search history (case/accent/whitespace-insensitive)
-        # so 'Avatar' and 'avatar' are one favorite and the toggle/remove match.
-        return ('search', _normalize(entry.get('query') or ''))
-    if t in ('series', 'movie'):
-        return (t, _normalize_canonical(t, entry.get('canonical_key')))
-    return None
+    return _target_key(t, entry.get('query' if t == 'search' else 'canonical_key'))
 
 
 def _is_valid_entry(entry):
@@ -84,22 +70,8 @@ def _is_valid_entry(entry):
     t = entry.get('type')
     if t not in _VALID_TYPES:
         return False
-    if t == 'search':
-        return isinstance(entry.get('query'), str) and entry.get('query')
-    if t in ('series', 'movie'):
-        return (isinstance(entry.get('canonical_key'), str)
-                and entry.get('canonical_key'))
-    return False
-
-
-def _target_key(type_, key):
-    """Identity tuple for a (type, raw key) lookup — normalized to match
-    _entry_key so drifted canonical_keys still resolve to the stored entry."""
-    if type_ == 'search':
-        return ('search', _normalize(key or ''))
-    if type_ in ('series', 'movie'):
-        return (type_, _normalize_canonical(type_, key))
-    return None
+    value = entry.get('query' if t == 'search' else 'canonical_key')
+    return isinstance(value, str) and bool(value)
 
 
 def _parse_favorites_raw(raw):
@@ -136,13 +108,8 @@ def _parse_favorites_raw(raw):
 
 
 def _cached_list():
-    """Return the in-memory favorites list WITHOUT copying (read-only callers).
-
-    load_favorites() copies defensively for mutators; the predicate helpers
-    (is_favorited / find_favorite_by_name) only read, so they use this to
-    avoid allocating a fresh list per call — they are invoked once per menu
-    row, so the copy churn was O(rows) for no benefit.
-    """
+    """The in-memory favorites list, NOT copied: for read-only callers, which
+    run once per menu row."""
     global _cached_items
     if _cached_items is None:
         _cached_items = _parse_favorites_raw(locked_read_text(_favorites_path()))
@@ -150,13 +117,9 @@ def _cached_list():
 
 
 def load_favorites():
-    """Load favorites from disk. Handles missing/corrupt/legacy formats.
+    """A copy of the valid stored entries (empty on missing/corrupt file).
 
-    Returns a (copied) list of valid entries (may be empty). The copy lets
-    callers mutate freely without disturbing the in-memory cache.
-    Legacy bare-list format is accepted; rewrite happens on next save.
-    Invalid individual entries are dropped with a warning.
-    Caches the result in memory; invalidated by save_favorites.
+    The legacy bare-list format is accepted and rewritten on the next save.
     """
     return list(_cached_list())
 
@@ -171,21 +134,14 @@ def save_favorites(items):
 def _mutate(fn):
     """Run a read-modify-write of the favorites list under a cross-process lock.
 
-    fn(items) receives the current list and returns (new_list, result). The
-    whole load→modify→save runs while holding an exclusive lock on a sidecar
-    lock file, so concurrent add/remove in separate Kodi processes cannot lose
-    each other's update (last-writer-wins). The in-memory cache cannot help
-    here — each Kodi action is a fresh process.
+    fn(items) returns (new_list, result); new_list None means no write. The
+    lock keeps separate Kodi processes from losing each other's update.
     """
     with file_lock(_favorites_path() + '.lock'):
         invalidate_cache()  # force a fresh read from disk inside the lock
-        items = _parse_favorites_raw(locked_read_text(_favorites_path()))
-        new_items, result = fn(items)
+        new_items, result = fn(load_favorites())
         if new_items is not None:
-            atomic_write_text(_favorites_path(),
-                              json.dumps({'version': ENVELOPE_VERSION,
-                                          'items': new_items}))
-        invalidate_cache()
+            save_favorites(new_items)
         return result
 
 
@@ -199,11 +155,8 @@ def add_favorite(entry):
     key = _entry_key(entry)
 
     def _do(items):
-        items = [it for it in items if _entry_key(it) != key]
-        items.insert(0, entry)
-        if len(items) > MAX_FAVORITES:
-            items = items[:MAX_FAVORITES]
-        return items, True
+        others = [it for it in items if _entry_key(it) != key]
+        return ([entry] + others)[:MAX_FAVORITES], True
 
     return _mutate(_do)
 
@@ -228,10 +181,7 @@ def is_favorited(type_, key):
     if type_ not in _VALID_TYPES or not key:
         return False
     target = _target_key(type_, key)
-    for it in _cached_list():
-        if _entry_key(it) == target:
-            return True
-    return False
+    return any(_entry_key(it) == target for it in _cached_list())
 
 
 def find_favorite_by_aliases(type_, key, aliases):
@@ -241,31 +191,22 @@ def find_favorite_by_aliases(type_, key, aliases):
     stored under a key the group was merged from. Returns the stored entry
     (callers remove it by its own stored key).
     """
-    if type_ not in ('series', 'movie') or not key:
+    if type_ not in _NORMALIZERS or not key:
         return None
-    normalize = normalize_series_key if type_ == 'series' else normalize_movie_key
+    normalize = _NORMALIZERS[type_]
     identities = identity_set(key, aliases, normalize)
     for it in _cached_list():
-        if it.get('type') == type_ and _normalize_canonical(type_, it.get('canonical_key')) in identities:
+        if it.get('type') == type_ and normalize(it.get('canonical_key')) in identities:
             return it
     return None
 
 
 def find_favorite_by_name(type_, display_name):
-    """Secondary drift fallback: match a favorite by (type, display_name).
+    """Last-resort drift fallback: the favorite with this type and display_name.
 
-    Returns the matching entry dict or None. The primary identity is the
-    normalized canonical_key (see is_favorited / _entry_key), which is
-    drift-resistant. This name match is a last resort for the fundamental
-    case where the available aliases differ so much that the normalized keys
-    cannot bridge (e.g. an English-only fetch keyed "the penguin" vs a
-    Czech-only fetch keyed "tucnak").
-
-    Match is case-insensitive EXACT equality — never substring. A substring
-    match wrongly conflated sibling titles like "Panic" and "Panic at the
-    Disco" and removed the wrong favorite. Note display_name itself can drift
-    across groupings (grouping picks it by file-frequency), so this is best-
-    effort only and is intentionally behind the normalized-key check.
+    For aliases too different for keys to bridge (an English-only fetch keyed
+    "the penguin" vs a Czech-only one keyed "tucnak"). Exact, case-insensitive:
+    substring matching removed the wrong sibling ("Panic" / "Panic at the Disco").
     """
     if type_ not in ('series', 'movie') or not display_name:
         return None

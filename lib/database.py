@@ -32,14 +32,10 @@ _handle = get_handle()
 
 BACKUP_DB = 'D1iIcURxlR'
 
-def loaddb(dbdir,file):
+def loaddb(dbdir, filename):
     try:
-        data = {}
-        with io.open(os.path.join(dbdir, file), 'r', encoding='utf8') as file:
-            fdata = file.read()
-            file.close()
-            data = json.loads(fdata)['data']
-        return data
+        with io.open(os.path.join(dbdir, filename), 'r', encoding='utf8') as f:
+            return json.load(f)['data']
     except (IOError, OSError, ValueError, KeyError) as e:
         xbmc.log("yeplaya: Failed to load database: " + str(e), xbmc.LOGERROR)
         return {}
@@ -95,8 +91,6 @@ def db(params):
                 response.raise_for_status()
                 for chunk in response.iter_content(chunk_size=4096):
                     bf.write(chunk)
-                bf.flush()
-                bf.close()
         except (IOError, OSError, requests.exceptions.RequestException) as e:
             xbmc.log("yeplaya: Failed to download database: " + str(e), xbmc.LOGERROR)
             popinfo(_addon.getLocalizedString(30310), icon=xbmcgui.NOTIFICATION_ERROR)

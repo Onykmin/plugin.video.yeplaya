@@ -201,10 +201,6 @@ msgctxt "#30215"
 msgid "Remove from Queue"
 msgstr "Smazat ze Chci si stáhnout"
 
-msgctxt "#30301"
-msgid "Downloading, but don't know file length, please wait - "
-msgstr "Stahuji, ale nevím délku souboru, čekejte - "
-
 msgctxt "#30302"
 msgid "Downloading file - "
 msgstr "Stahuji soubor - "
@@ -257,18 +253,6 @@ msgctxt "#30222"
 msgid "Flat file list"
 msgstr "Prostý seznam souborů"
 
-msgctxt "#30060"
-msgid "CSFD Integration"
-msgstr "Integrace CSFD"
-
-msgctxt "#30061"
-msgid "Enable CSFD metadata lookup"
-msgstr "Povolit vyhledávání metadat CSFD"
-
-msgctxt "#30062"
-msgid "TV series only (skip movies)"
-msgstr "Pouze TV seriály (přeskočit filmy)"
-
 msgctxt "#30260"
 msgid "Group movies by title and year"
 msgstr "Seskupit filmy podle názvu a roku"
@@ -317,14 +301,6 @@ msgctxt "#30409"
 msgid "Movie not found"
 msgstr "Film nenalezen"
 
-msgctxt "#30410"
-msgid "MOVIES"
-msgstr "FILMY"
-
-msgctxt "#30411"
-msgid "OTHER FILES"
-msgstr "OSTATNÍ SOUBORY"
-
 msgctxt "#30412"
 msgid "Backup DB"
 msgstr "Zálohovat DB"
@@ -348,10 +324,6 @@ msgstr "epizoda"
 msgctxt "#30417"
 msgid "episodes"
 msgstr "epizod"
-
-msgctxt "#30418"
-msgid "version"
-msgstr "verze"
 
 msgctxt "#30419"
 msgid "versions"
@@ -437,10 +409,6 @@ msgstr "Náhodná epizoda"
 msgctxt "#30435"
 msgid "Random episode (this season)"
 msgstr "Náhodná epizoda (tato série)"
-
-msgctxt "#30436"
-msgid "Play"
-msgstr "Přehrát"
 
 msgctxt "#30437"
 msgid "Reroll"

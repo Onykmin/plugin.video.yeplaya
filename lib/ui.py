@@ -13,15 +13,13 @@ import xbmcaddon
 from lib.api import api, parse_xml, is_ok, revalidate, getinfo, refresh_addon
 from lib.utils import todict, get_url, popinfo, tolistitem, sizelize, infonize, fpsize, get_handle, get_addon, refresh_settings
 from lib.cache import clear_cache, refresh_cache_addon
+from lib.keys import NONE_WHAT
 from lib.logging import log_debug
+from lib.playback import toqueue
 
 _handle = get_handle()
 _addon = get_addon()
 
-from lib.playback import toqueue
-
-# Constants
-from lib.keys import NONE_WHAT  # single source of truth (also used by cache)
 CATEGORIES = ['','video','images','audio','archives','docs','adult']
 SORTS = ['','recent','rating','largest','smallest']
 
@@ -183,18 +181,18 @@ def info(params):
     xml = getinfo(params['ident'],token)
 
     if xml is not None:
-        info = todict(xml)
+        data = todict(xml)
         text = ''
-        text += infonize(info, 'name')
-        text += infonize(info, 'size', sizelize)
-        text += infonize(info, 'type')
-        text += infonize(info, 'width')
-        text += infonize(info, 'height')
-        text += infonize(info, 'format')
-        text += infonize(info, 'fps', fpsize)
-        text += infonize(info, 'bitrate', lambda x:sizelize(x,['bps','Kbps','Mbps','Gbps']))
-        if 'video' in info and 'stream' in info['video']:
-            streams = info['video']['stream']
+        text += infonize(data, 'name')
+        text += infonize(data, 'size', sizelize)
+        text += infonize(data, 'type')
+        text += infonize(data, 'width')
+        text += infonize(data, 'height')
+        text += infonize(data, 'format')
+        text += infonize(data, 'fps', fpsize)
+        text += infonize(data, 'bitrate', lambda x:sizelize(x,['bps','Kbps','Mbps','Gbps']))
+        if 'video' in data and 'stream' in data['video']:
+            streams = data['video']['stream']
             if isinstance(streams, dict):
                 streams = [streams]
             for stream in streams:
@@ -204,8 +202,8 @@ def info(params):
                 text += infonize(stream,'format', showkey=False, prefix=', ', suffix='')
                 text += infonize(stream,'fps', fpsize, showkey=False, prefix=', ', suffix='')
                 text += '\n'
-        if 'audio' in info and 'stream' in info['audio']:
-            streams = info['audio']['stream']
+        if 'audio' in data and 'stream' in data['audio']:
+            streams = data['audio']['stream']
             if isinstance(streams, dict):
                 streams = [streams]
             for stream in streams:
@@ -214,7 +212,7 @@ def info(params):
                 text += infonize(stream,'channels', prefix=', ', showkey=False, suffix='')
                 text += infonize(stream,'bitrate', lambda x:sizelize(x,['bps','Kbps','Mbps','Gbps']), prefix=', ', showkey=False, suffix='')
                 text += '\n'
-        text += infonize(info, 'removed', lambda x:'Yes' if x=='1' else 'No')
+        text += infonize(data, 'removed', lambda x:'Yes' if x=='1' else 'No')
         xbmcgui.Dialog().textviewer(_addon.getAddonInfo('name'), text)
 
 
@@ -248,10 +246,6 @@ def menu():
 
     xbmcplugin.endOfDirectory(_handle)
 
-# ============================================================================
-# Pagination Navigation Helper
-# ============================================================================
-
 def goto_page(params):
     """Folder redirect: navigate the current container to target_url.
 
@@ -277,10 +271,6 @@ def goto_page(params):
                               updateListing=True, cacheToDisc=False)
     xbmc.executebuiltin('Container.Update({})'.format(target_url))
 
-# ============================================================================
-# Settings Monitor
-# ============================================================================
-
 class SettingsMonitor(xbmc.Monitor):
     """Monitor for settings changes to refresh cached addon object."""
     def onSettingsChanged(self):
@@ -293,5 +283,4 @@ class SettingsMonitor(xbmc.Monitor):
         clear_cache()  # Invalidate cached data that may depend on settings
 
 
-# Instantiate settings monitor at module load
 _settings_monitor = SettingsMonitor()

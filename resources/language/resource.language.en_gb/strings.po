@@ -201,10 +201,6 @@ msgctxt "#30215"
 msgid "Remove from Queue"
 msgstr ""
 
-msgctxt "#30301"
-msgid "Downloading, but don't know file length, please wait - "
-msgstr ""
-
 msgctxt "#30302"
 msgid "Downloading file - "
 msgstr ""
@@ -227,18 +223,6 @@ msgstr ""
 
 msgctxt "#30222"
 msgid "Flat file list"
-msgstr ""
-
-msgctxt "#30060"
-msgid "CSFD Integration"
-msgstr ""
-
-msgctxt "#30061"
-msgid "Enable CSFD metadata lookup"
-msgstr ""
-
-msgctxt "#30062"
-msgid "TV series only (skip movies)"
 msgstr ""
 
 msgctxt "#30260"
@@ -289,14 +273,6 @@ msgctxt "#30409"
 msgid "Movie not found"
 msgstr ""
 
-msgctxt "#30410"
-msgid "MOVIES"
-msgstr ""
-
-msgctxt "#30411"
-msgid "OTHER FILES"
-msgstr ""
-
 msgctxt "#30412"
 msgid "Backup DB"
 msgstr ""
@@ -319,10 +295,6 @@ msgstr ""
 
 msgctxt "#30417"
 msgid "episodes"
-msgstr ""
-
-msgctxt "#30418"
-msgid "version"
 msgstr ""
 
 msgctxt "#30419"
@@ -436,10 +408,6 @@ msgstr ""
 
 msgctxt "#30435"
 msgid "Random episode (this season)"
-msgstr ""
-
-msgctxt "#30436"
-msgid "Play"
 msgstr ""
 
 msgctxt "#30437"
