@@ -25,6 +25,7 @@ class YePlayer(xbmc.Player):
         self._playback_done = False
         self._had_error = False
         self._ended = False
+        self._paused = False
         self._state_key = state_key
         self._tracking_enabled = tracking_enabled
         self._monitor = xbmc.Monitor()
@@ -95,19 +96,17 @@ class YePlayer(xbmc.Player):
                     break
             except Exception:
                 break
-            # Safety backstop: never loop longer than the media's own duration
-            # plus a wide margin. If isPlaying() somehow stays True with no
-            # stop/end callback (stuck stream), this prevents an indefinite hang
-            # WITHOUT truncating legitimate playback (the cap tracks total time).
-            if self._last_total and self._last_total > 0:
-                if elapsed > self._last_total + 900:  # +15 min margin
-                    xbmc.log(_LOG + "wait_for_playback: backstop hit (%.0fs > "
-                             "%.0fs+900), exiting" % (elapsed, self._last_total),
-                             xbmc.LOGWARNING)
-                    break
+            # Backstop against a stuck stream (isPlaying() True forever, no
+            # stop/end callback): cap unpaused time at duration + 15 min.
+            if self._last_total > 0 and elapsed > self._last_total + 900:
+                xbmc.log(_LOG + "wait_for_playback: backstop hit (%.0fs > "
+                         "%.0fs+900), exiting" % (elapsed, self._last_total),
+                         xbmc.LOGWARNING)
+                break
             if self._monitor.waitForAbort(1.0):
                 break
-            elapsed += 1.0
+            if not self._paused:
+                elapsed += 1.0
 
     def _capture_state(self, force_watched=False):
         """Persist resume/watched state while the player is still alive."""
@@ -137,21 +136,27 @@ class YePlayer(xbmc.Player):
                  xbmc.LOGINFO)
         try:
             from lib import state
-            if force_watched:
-                if watched_ok:
-                    state.mark_watched(self._state_key)
-                return
-            if total is None or total <= 0:
-                return
-            ratio = pos / total
-            if ratio >= 0.90:
-                if watched_ok:
-                    state.mark_watched(self._state_key)
-            else:
+            finished = force_watched
+            if not finished:
+                if total is None or total <= 0:
+                    return
+                finished = pos / total >= 0.90
+            if not finished:
                 if resume_ok:
                     state.record_playback(self._state_key, pos, total)
+            elif watched_ok:
+                state.mark_watched(self._state_key)
+            else:
+                # Watched tracking off: still drop the now-stale resume point.
+                state.clear_resume(self._state_key)
         except Exception as e:
             xbmc.log(_LOG + "capture: state write failed: %s" % e, xbmc.LOGERROR)
+
+    def onPlayBackPaused(self):
+        self._paused = True
+
+    def onPlayBackResumed(self):
+        self._paused = False
 
     def onPlayBackError(self):
         self._playback_done = True
@@ -256,21 +261,12 @@ class YePlayer(xbmc.Player):
             xbmc.log(_LOG + "subs: no match, keeping default", xbmc.LOGINFO)
 
     def _jsonrpc(self, method, params):
-        """Round-trip a Kodi JSON-RPC call. Returns the 'result' value, or
-        None on ANY problem (never raises).
-
-        Guards against the test-mock shape: xbmc.executeJSONRPC on a bare
-        MagicMock() auto-returns a MagicMock object rather than a JSON
-        string, which would blow up json.loads with a TypeError. Treat any
-        non-str result as "JSON-RPC unavailable" rather than an error.
-        """
+        """Kodi JSON-RPC call: the 'result' value, or None on any problem."""
         try:
             payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
             raw = xbmc.executeJSONRPC(json.dumps(payload))
-            if not isinstance(raw, str):
-                return None
-            resp = json.loads(raw)
-            return resp.get('result')
+            xbmc.log(_LOG + "jsonrpc %s raw=%.4000s" % (method, raw), xbmc.LOGDEBUG)
+            return json.loads(raw).get('result')
         except Exception:
             return None
 
@@ -321,21 +317,8 @@ class YePlayer(xbmc.Player):
                 xbmc.log(_LOG + "subs: jsonrpc no usable playerid", xbmc.LOGINFO)
                 return None
 
-            payload = {
-                "jsonrpc": "2.0", "id": 1, "method": "Player.GetProperties",
-                "params": {"playerid": pid, "properties": ["subtitles", "currentsubtitle"]},
-            }
-            raw = xbmc.executeJSONRPC(json.dumps(payload))
-            raw_dump = raw if isinstance(raw, str) else str(raw)
-            if len(raw_dump) > 4000:
-                raw_dump = raw_dump[:4000] + "...(truncated)"
-            xbmc.log(_LOG + "subs: jsonrpc raw=%s" % raw_dump, xbmc.LOGINFO)
-
-            if not isinstance(raw, str):
-                xbmc.log(_LOG + "subs: jsonrpc GetProperties returned no usable result",
-                         xbmc.LOGWARNING)
-                return None
-            result = json.loads(raw).get('result')
+            result = self._jsonrpc("Player.GetProperties",
+                                   {"playerid": pid, "properties": ["subtitles", "currentsubtitle"]})
             if not isinstance(result, dict):
                 xbmc.log(_LOG + "subs: jsonrpc GetProperties returned no usable result",
                          xbmc.LOGWARNING)
@@ -364,15 +347,15 @@ class YePlayer(xbmc.Player):
     def _get_audio_streams(self):
         """Return list of audio stream language labels."""
         try:
-            count = self.getAvailableAudioStreams()
-            return count if isinstance(count, list) else []
+            streams = self.getAvailableAudioStreams()
+            return streams if isinstance(streams, list) else []
         except Exception:
             return []
 
     def _get_subtitle_streams(self):
         """Return list of subtitle stream language labels."""
         try:
-            count = self.getAvailableSubtitleStreams()
-            return count if isinstance(count, list) else []
+            streams = self.getAvailableSubtitleStreams()
+            return streams if isinstance(streams, list) else []
         except Exception:
             return []

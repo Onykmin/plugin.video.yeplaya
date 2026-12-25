@@ -52,7 +52,7 @@ def test_miss_returns_none():
     assert cache_get('nope') is None
 
 
-def test_entry_expires_after_default_ttl(clock):
+def test_entry_expires_after_ttl(clock):
     cache_set('k', 'v')
     clock.advance(299)
     assert cache_get('k') == 'v'
@@ -61,23 +61,11 @@ def test_entry_expires_after_default_ttl(clock):
     assert 'k' not in cache._series_cache  # expired entries are dropped, not kept
 
 
-def test_per_entry_ttl_overrides_default(clock):
-    cache_set('short', 'v', ttl=10)
-    clock.advance(11)
-    assert cache_get('short') is None
-
-
-def test_ttl_zero_never_expires(clock):
-    cache_set('k', 'v', ttl=0)
-    clock.advance(10 ** 6)
-    assert cache_get('k') == 'v'
-
-
-def test_rewrite_refreshes_timestamp_and_drops_old_custom_ttl(clock):
-    cache_set('k', 'old', ttl=10)
-    clock.advance(5)
-    cache_set('k', 'new')  # back to default TTL
-    clock.advance(100)
+def test_rewrite_refreshes_timestamp(clock):
+    cache_set('k', 'old')
+    clock.advance(200)
+    cache_set('k', 'new')
+    clock.advance(200)
     assert cache_get('k') == 'new'
 
 
@@ -100,7 +88,7 @@ def test_overwriting_existing_key_in_full_cache_evicts_nothing(clock):
 
 def test_clear_cache_removes_everything():
     cache_set('a', 1)
-    cache_set('b', 2, ttl=0)
+    cache_set('b', 2)
     clear_cache()
     assert cache_get('a') is None and cache_get('b') is None
 
@@ -139,19 +127,19 @@ class TestGetOrFetchGrouped:
 
     def test_second_lookup_is_served_from_cache(self, fetch):
         params = {'what': 'South Park'}
-        cache.get_or_fetch_grouped(params, 'tok')
-        key, grouped = cache.get_or_fetch_grouped({'what': 'south park'}, 'tok')
+        cache.get_or_fetch_grouped(params, 'tok', 'South Park')
+        key, grouped = cache.get_or_fetch_grouped({'what': 'south park'}, 'tok', 'South Park')
         assert fetch == ['South Park']
         assert 'South Park' in grouped['series']
         assert key == 'south park__'
 
     def test_missing_series_in_cached_result_triggers_refetch(self, fetch):
-        cache.get_or_fetch_grouped({'what': 'x'}, 'tok')
+        cache.get_or_fetch_grouped({'what': 'x'}, 'tok', 'South Park')
         cache.get_or_fetch_grouped({'what': 'x'}, 'tok', check_key='Other Show')
         assert len(fetch) == 2
 
     def test_no_token_means_no_fetch(self, fetch):
-        _, grouped = cache.get_or_fetch_grouped({'what': 'x'}, None)
+        _, grouped = cache.get_or_fetch_grouped({'what': 'x'}, None, 'South Park')
         assert grouped is None and fetch == []
 
 
@@ -162,3 +150,52 @@ def test_lock_helpers_never_raise_on_broken_file():
 
     cache._flock(BadFile(), exclusive=True)
     cache._funlock(BadFile())
+
+
+def test_non_utf8_store_reads_as_empty(tmp_path, monkeypatch):
+    from lib import favorites
+    monkeypatch.setattr(cache, '_profile', str(tmp_path))
+    favorites.invalidate_cache()
+    for name in (cache.SEARCH_HISTORY, favorites.FAVORITES, cache.RANDOM_PLAYED):
+        (tmp_path / name).write_bytes(b'\xff\xfe garbage')
+    assert cache.loadsearch() == []
+    assert favorites.load_favorites() == []
+    assert cache.load_random_played('x|all') == set()
+    favorites.invalidate_cache()
+
+
+@pytest.mark.parametrize('store, mutate', [
+    ('favorites', lambda fav: fav.add_favorite({'type': 'search', 'query': 'new'})),
+    ('search_history', lambda fav: cache.storesearch('new')),
+    ('search_history', lambda fav: cache.removesearch('new') or cache.savesearch([])),
+])
+def test_non_utf8_store_is_copied_before_it_is_overwritten(tmp_path, monkeypatch, store, mutate):
+    from lib import favorites
+    monkeypatch.setattr(cache, '_profile', str(tmp_path))
+    favorites.invalidate_cache()
+    bad = b'{"items": ["user data \xe9"]}'
+    (tmp_path / store).write_bytes(bad)
+    mutate(favorites)
+    assert (tmp_path / store).read_bytes() != bad
+    assert (tmp_path / (store + '.bak')).read_bytes() == bad
+
+    # a later corruption never clobbers the earlier copy
+    worse = b'\xff second'
+    (tmp_path / store).write_bytes(worse)
+    mutate(favorites)
+    assert (tmp_path / (store + '.bak')).read_bytes() == bad
+    assert (tmp_path / (store + '.bak2')).read_bytes() == worse
+    favorites.invalidate_cache()
+
+
+def test_non_utf8_store_is_left_alone_when_it_cannot_be_copied(tmp_path, monkeypatch):
+    from lib import favorites
+    monkeypatch.setattr(cache, '_profile', str(tmp_path))
+    favorites.invalidate_cache()
+    bad = b'\xff user data'
+    (tmp_path / 'favorites').write_bytes(bad)
+    (tmp_path / 'favorites.bak').mkdir()  # makes the copy fail
+    with pytest.raises(OSError):
+        favorites.add_favorite({'type': 'search', 'query': 'new'})
+    assert (tmp_path / 'favorites').read_bytes() == bad
+    favorites.invalidate_cache()

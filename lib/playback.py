@@ -8,6 +8,8 @@
 import os
 import io
 import re
+from urllib.parse import urlencode
+
 import xbmc
 import xbmcvfs
 import requests
@@ -15,11 +17,6 @@ import xbmcgui
 import xbmcplugin
 from lib.api import revalidate, getlink, api, parse_xml, is_ok, get_session, get_addon, validate_ident, getinfo
 from lib.utils import popinfo, todict, get_handle, get_url, tolistitem
-
-try:
-    from urllib.parse import urlencode
-except ImportError:
-    from urllib import urlencode
 
 try:
     from xbmcvfs import translatePath
@@ -58,10 +55,10 @@ def resolve_and_play(ident, name, token, state_key=None, on_ended=None):
     from lib.player import YePlayer
     link = getlink(ident, token)
     if link is not None:
-        headers = dict(_session.headers) if _session and hasattr(_session, 'headers') else None
-        if headers:
-            headers['Cookie'] = 'wst=' + token
-            link = link + '|' + urlencode(headers)
+        # Kodi takes request headers appended to the URL after '|'.
+        headers = dict(_session.headers)
+        headers['Cookie'] = 'wst=' + token
+        link = link + '|' + urlencode(headers)
         player = YePlayer(state_key=state_key, tracking_enabled=_tracking_on())
         listitem = xbmcgui.ListItem(label=name, path=link)
         listitem.setProperty('mimetype', 'application/octet-stream')
@@ -162,44 +159,29 @@ def _unique_path(filepath):
     return '{}_{}{}'.format(base, counter, ext)
 
 
-_active_downloads = set()
-_download_lock = __import__('threading').Lock()
-
 try:
     import fcntl as _fcntl
 except ImportError:
-    _fcntl = None  # Non-POSIX (Windows): fall back to the in-process guard.
+    _fcntl = None  # Non-POSIX (Windows): no cross-invocation guard.
 
 
-def _acquire_cross_process_lock(ident):
-    """Acquire an exclusive, cross-process download lock for `ident`.
+def acquire_lock(filename):
+    """Non-blocking exclusive lock on a file in Kodi's temp dir.
 
-    Kodi spawns a fresh interpreter per plugin call, so the in-process
-    `_active_downloads` set can't see a download running in another process —
-    two rapid clicks then write the same `.part` file concurrently and corrupt
-    it. An flock on a per-ident lock file guards across processes and, crucially,
-    is released automatically by the OS when the process dies, so a crash can
-    never leave a stale lock wedging future downloads.
+    Every plugin call is its own interpreter, so only a file lock sees a second
+    click. The OS releases it if the script dies, so it can't go stale.
 
-    Returns an open file handle to keep for the download's duration (close to
-    release), or None if the lock is already held (download in progress).
-    On non-POSIX platforms (no fcntl) returns the string 'noflock' so the caller
-    still proceeds — the in-process guard remains the only defense there.
+    Returns an open handle (close to release), None if already held, or
+    'noflock' when locking is unavailable — never wedge a feature on that.
     """
     if _fcntl is None:
         return 'noflock'
-    safe = re.sub(r'[^A-Za-z0-9_.-]', '_', ident)
-    lock_path = os.path.join(translatePath('special://temp/'),
-                             'yeplaya-dl-{}.lock'.format(safe))
-    # Creating the lock file and holding the lock are distinct failure modes:
-    # if we CAN'T create the lock file, degrade to "no cross-process lock" and
-    # let the download proceed (never wedge downloads on a path problem); only a
-    # genuinely held lock (flock would block) means a download is in progress.
+    lock_path = os.path.join(translatePath('special://temp/'), filename)
     try:
         fh = io.open(lock_path, 'w')
     except (IOError, OSError) as e:
-        xbmc.log("yeplaya: download lock file unavailable, proceeding without "
-                 "cross-process lock: " + str(e), xbmc.LOGWARNING)
+        xbmc.log("yeplaya: lock file unavailable, proceeding without lock: "
+                 + str(e), xbmc.LOGWARNING)
         return 'noflock'
     try:
         _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
@@ -212,6 +194,12 @@ def _acquire_cross_process_lock(ident):
         return None
 
 
+def _acquire_cross_process_lock(ident):
+    """Per-ident download lock, see acquire_lock."""
+    safe = re.sub(r'[^A-Za-z0-9_.-]', '_', ident)
+    return acquire_lock('yeplaya-dl-{}.lock'.format(safe))
+
+
 def download(params):
     token = revalidate()
     if token is None:
@@ -222,20 +210,10 @@ def download(params):
         return
 
     ident = params['ident']
-    # In-process guard (same interpreter double-fire) …
-    with _download_lock:
-        if ident in _active_downloads:
-            xbmc.log("yeplaya: Download already in progress: " + ident, xbmc.LOGWARNING)
-            return
-        _active_downloads.add(ident)
-
-    # … plus a cross-process lock (Kodi runs each call in its own interpreter).
     lock_handle = _acquire_cross_process_lock(ident)
     if lock_handle is None:
-        xbmc.log("yeplaya: Download already in progress (other process): " + ident,
+        xbmc.log("yeplaya: Download already in progress: " + ident,
                  xbmc.LOGWARNING)
-        with _download_lock:
-            _active_downloads.discard(ident)
         popinfo(_addon.getLocalizedString(30432) + ident,
                 icon=xbmcgui.NOTIFICATION_WARNING)
         return
@@ -243,8 +221,6 @@ def download(params):
     try:
         _do_download(params, token)
     finally:
-        with _download_lock:
-            _active_downloads.discard(ident)
         if lock_handle != 'noflock':
             try:
                 lock_handle.close()  # releases the flock
@@ -294,14 +270,21 @@ def _do_download(params, token):
             filepath = _unique_path(os.path.join(where, name))
             name = os.path.basename(filepath)
 
-        # Check for existing partial download (resume support, local only)
+        # Resume a partial download (local only). .part is named by ident alone:
+        # never shared by two files, and no filename-length overflow.
         dl = 0
         req_headers = {}
-        if local and filepath and os.path.exists(filepath + '.part'):
-            dl = os.path.getsize(filepath + '.part')
-            req_headers['Range'] = 'bytes={}-'.format(dl)
+        part_path = None
+        if local:
+            part_path = os.path.join(where, params['ident'] + '.part')  # ident checked by getlink
+            if os.path.exists(part_path):
+                dl = os.path.getsize(part_path)
+                req_headers['Range'] = 'bytes={}-'.format(dl)
 
         response = _session.get(link, stream=True, timeout=60, headers=req_headers)
+        if response.status_code == 416:  # range not satisfiable: start over
+            response = _session.get(link, stream=True, timeout=60)
+        response.raise_for_status()  # never save an error page as the file
         total = response.headers.get('content-length')
 
         # If server returned 206 Partial Content, we're resuming
@@ -317,17 +300,15 @@ def _do_download(params, token):
             total = None
             pct = 1
 
-        # Write to .part file first, rename on completion
+        # Write to .part file first, rename on completion (local only)
         if local:
-            write_path = filepath + '.part'
             if not resuming:
                 # Server ignored Range (200 not 206); we're re-fetching the whole
                 # file, so reset the byte counter to match the truncated 'wb' write.
                 dl = 0
-            bf = io.open(write_path, 'ab' if resuming else 'wb')
+            bf = io.open(part_path, 'ab' if resuming else 'wb')
         else:
-            write_path = join(where, name)
-            bf = xbmcvfs.File(write_path, 'w')
+            bf = xbmcvfs.File(join(where, name), 'w')
 
         lastpop = 0
         for data in response.iter_content(chunk_size=4096):
@@ -347,9 +328,15 @@ def _do_download(params, token):
         bf.close()
         bf = None
 
-        # Rename .part to final name on success (local only)
-        if local and filepath:
-            os.rename(filepath + '.part', filepath)
+        # A dropped connection can end the stream early without raising.
+        if total is not None and dl < total:
+            raise IOError('incomplete download: {} of {} bytes'.format(dl, total))
+
+        if local:
+            # Re-check: a same-named download may have finished meanwhile.
+            filepath = _unique_path(filepath)
+            name = os.path.basename(filepath)
+            os.rename(part_path, filepath)
 
         popinfo(_addon.getLocalizedString(30303) + name, sound=True)
     except (IOError, OSError, requests.exceptions.RequestException) as e:
@@ -372,21 +359,7 @@ def queue(params):
         popinfo(_addon.getLocalizedString(30102), icon=xbmcgui.NOTIFICATION_ERROR)
         xbmcplugin.endOfDirectory(_handle, succeeded=False)
         return
-    updateListing=False
 
-    if 'dequeue' in params:
-        response = api('dequeue_file',{'ident':params['dequeue'],'wst':token})
-        if response is None:
-            popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
-            updateListing=True
-        else:
-            xml = parse_xml(response.content)
-            if is_ok(xml):
-                popinfo(_addon.getLocalizedString(30106))
-            else:
-                popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
-            updateListing=True
-    
     response = api('queue',{'wst':token})
     if response is None:
         popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
@@ -401,7 +374,7 @@ def queue(params):
                 xbmcplugin.addDirectoryItem(_handle, get_url(action='play',ident=item['ident'],name=item['name']), listitem, False)
         else:
             popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
-    xbmcplugin.endOfDirectory(_handle,updateListing=updateListing)
+    xbmcplugin.endOfDirectory(_handle)
 
 
 def toqueue(ident,token):

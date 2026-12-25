@@ -220,6 +220,27 @@ class TestPerConcernGating:
         h.cleanup()
 
 
+class TestStaleResumeWithWatchedOff:
+    """watched=false, resume=true: finishing must drop the old resume point."""
+
+    def _finish(self, callback, pos):
+        h = _Harness(settings={'track_watched': 'false'})
+        h.state.record_playback('ep:x|S01E01', 300, 1000)
+        h.player.getTime = MagicMock(return_value=pos)
+        h.player.getTotalTime = MagicMock(return_value=1000.0)
+        getattr(h.player, callback)()
+        st = h.state.get_state('ep:x|S01E01')
+        h.cleanup()
+        return st
+
+    def test_natural_end_clears_resume(self):
+        assert self._finish('onPlayBackEnded', 1000.0)['resume_seconds'] == 0
+
+    def test_stop_past_threshold_clears_resume(self):
+        st = self._finish('onPlayBackStopped', 950.0)
+        assert st['resume_seconds'] == 0 and st['watched'] == 0
+
+
 class TestWaitForPlayback:
     """The plugin script must stay alive while media plays (so stop/end
     callbacks fire) and must never hang."""
@@ -260,4 +281,41 @@ class TestWaitForPlayback:
         h.player.isPlaying = MagicMock(return_value=True)
         h.player.wait_for_playback(timeout=5)
         h.player.isPlaying.assert_not_called()
+        h.cleanup()
+
+    def test_long_pause_does_not_trip_the_backstop(self):
+        """Paused time must not count: the script has to stay alive for the
+        stop callback, or the resume point is lost."""
+        h = _Harness()
+        h.player._av_started = True
+        h.player.getTime = MagicMock(return_value=50.0)
+        h.player.getTotalTime = MagicMock(return_value=100.0)
+        h.player.isPlaying = MagicMock(return_value=True)
+        ticks = []
+
+        def tick(timeout=None):
+            ticks.append(1)
+            if len(ticks) == 1:
+                h.player.onPlayBackPaused()
+            if len(ticks) == 2000:  # well past duration + 900s
+                h.player.onPlayBackStopped()
+            return False
+
+        h.player._monitor.waitForAbort = tick
+        h.player.wait_for_playback()
+        assert len(ticks) == 2000
+        assert h.state.get_state('ep:x|S01E01')['resume_seconds'] == 50
+        h.cleanup()
+
+    def test_backstop_still_ends_a_stuck_stream_after_resume(self):
+        h = _Harness()
+        h.player._av_started = True
+        h.player.getTime = MagicMock(return_value=50.0)
+        h.player.getTotalTime = MagicMock(return_value=100.0)
+        h.player.isPlaying = MagicMock(return_value=True)
+        h.player.onPlayBackPaused()
+        h.player.onPlayBackResumed()
+        h.player._monitor.waitForAbort = MagicMock(return_value=False)
+        h.player.wait_for_playback()
+        assert h.player._monitor.waitForAbort.call_count == 1001
         h.cleanup()

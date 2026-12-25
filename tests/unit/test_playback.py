@@ -98,3 +98,63 @@ class TestPlayEntry:
         playback.play({'ident': 'abc', 'name': 'f.mkv'})
         seams.popinfo.assert_called_once()
         assert seams.set_resolved.call_args[0][1] is False
+
+
+class TestDownloadIntegrity:
+    """_do_download must only ever produce a complete file of the right content."""
+
+    @pytest.fixture
+    def dl(self, tmp_path, monkeypatch):
+        from unittest.mock import MagicMock
+        addon = MagicMock()
+        addon.getSetting.side_effect = {'dfolder': str(tmp_path)}.get
+        addon.getLocalizedString.side_effect = str
+        monkeypatch.setattr(playback, '_addon', addon)
+        monkeypatch.setattr(playback.xbmcvfs, 'exists', lambda p: True)
+        monkeypatch.setattr(playback, 'popinfo', MagicMock())
+        monkeypatch.setattr(playback, 'getlink', lambda *a: 'https://host/f')
+        info = MagicMock()
+        info.find.return_value.text = 'Film.mkv'
+        monkeypatch.setattr(playback, 'getinfo', lambda *a: info)
+        session = MagicMock()
+        monkeypatch.setattr(playback, '_session', session)
+
+        def run(ident, *replies):
+            responses = []
+            for status, body, length in replies:
+                r = MagicMock(status_code=status, headers={'content-length': str(length)})
+                if status >= 400:
+                    r.raise_for_status.side_effect = playback.requests.exceptions.HTTPError(status)
+                r.iter_content.return_value = [body]
+                responses.append(r)
+            session.get.reset_mock()
+            session.get.side_effect = responses
+            playback._do_download({'ident': ident}, 'tok')
+            return {f.name: f.read_bytes() for f in tmp_path.iterdir()}
+
+        run.session = session
+        run.info = info
+        return run
+
+    def test_name_near_the_filesystem_limit_still_downloads(self, dl):
+        name = 'x' * 241 + '.mkv'  # 245 bytes, limit is 255
+        dl.info.find.return_value.text = name
+        assert dl('a' * 20, (200, b'ok', 2)) == {name: b'ok'}
+
+    def test_http_error_page_is_not_saved_as_the_file(self, dl):
+        assert dl('a', (404, b'<html>', 6)) == {}
+
+    def test_short_read_keeps_part_and_resumes(self, dl):
+        assert dl('a', (200, b'0123', 8)) == {'a.part': b'0123'}
+        assert dl('a', (206, b'4567', 4)) == {'Film.mkv': b'01234567'}
+        assert dl.session.get.call_args.kwargs['headers'] == {'Range': 'bytes=4-'}
+
+    def test_partial_of_another_file_with_same_name_is_not_appended_to(self, dl):
+        dl('a', (200, b'AAAA', 8))
+        files = dl('b', (200, b'BBBB', 4))
+        assert dl.session.get.call_args.kwargs['headers'] == {}
+        assert files == {'Film.mkv': b'BBBB', 'a.part': b'AAAA'}
+
+    def test_unsatisfiable_range_restarts_from_zero(self, dl):
+        dl('a', (200, b'0123', 8))
+        assert dl('a', (416, b'', 0), (200, b'fresh', 5)) == {'Film.mkv': b'fresh'}

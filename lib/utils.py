@@ -4,27 +4,17 @@
 # License: AGPL v.3 https://www.gnu.org/licenses/agpl-3.0.html
 
 import sys
+from urllib.parse import urlencode
+
 import xbmc
 import xbmcgui
 import xbmcaddon
 
 from lib.logging import log_debug
 
-try:
-    from urllib.parse import urlencode
-except ImportError:
-    from urllib import urlencode
 
 def set_video_info(listitem, info_dict):
-    """Set video info on ListItem using Kodi 20+ API with Kodi 19 fallback.
-
-    Args:
-        listitem: xbmcgui.ListItem
-        info_dict: dict with keys like 'plot', 'title', 'size', 'year'
-
-    Additive: existing callers passing only 'plot'/'title' see no change in
-    behaviour — 'year' is simply ignored (both branches) when absent.
-    """
+    """Set 'plot' / 'title' / 'year' on a ListItem (Kodi 20+, Kodi 19 fallback)."""
     try:
         tag = listitem.getVideoInfoTag()
         if 'plot' in info_dict:
@@ -34,12 +24,10 @@ def set_video_info(listitem, info_dict):
         if 'year' in info_dict:
             tag.setYear(int(info_dict['year']))
     except AttributeError:
-        # Kodi 19 (Matrix): no InfoTagVideo setters, fall back to the
-        # deprecated setInfo dict form — 'year' is a recognized key there too.
+        # Kodi 19 (Matrix) has no InfoTagVideo setters.
         listitem.setInfo('video', info_dict)
 
 
-# Global state
 def _get_handle():
     """Get plugin handle safely, returns -1 if not in Kodi context."""
     if len(sys.argv) > 1:
@@ -56,7 +44,8 @@ _addon = xbmcaddon.Addon()
 def get_label_format():
     """Get label format, refreshed from settings."""
     if 'true' == _addon.getSetting('customformat'):
-        return _addon.getSetting('labelformat')
+        # The format field starts empty; that must not blank every label.
+        return _addon.getSetting('labelformat') or "{name}"
     return "{name}"
 
 
@@ -65,46 +54,23 @@ def get_filesize_enabled():
     return 'true' == _addon.getSetting('resultsize')
 
 
-# ============================================================================
-# Utility Functions
-# ============================================================================
-
 def sanitize_url_param(value):
-    """Sanitize a URL parameter value for safe encoding.
-
-    Handles None, unicode, and special characters.
-    """
+    """Stringify a URL parameter value so it can always be UTF-8 encoded."""
     if value is None:
         return ''
-    # Convert to string if not already
-    if not isinstance(value, str):
-        value = str(value)
-    # Handle unicode - encode to UTF-8 compatible string
+    value = str(value)
     try:
-        # Python 3: strings are already unicode, just ensure it's valid
         value.encode('utf-8')
-    except (UnicodeEncodeError, UnicodeDecodeError):
-        # Fallback to ASCII with replacement
+    except UnicodeEncodeError:  # lone surrogates
         value = value.encode('ascii', 'replace').decode('ascii')
     return value
 
 
 def get_url(**kwargs):
-    """Build plugin URL with parameters.
-
-    Sanitizes all parameter values before encoding.
-    Skips None values to keep URLs clean.
-    """
+    """Build a plugin URL. None values are dropped, empty strings kept."""
     from lib.api import get_url_base
-    # Sanitize all values and skip None/empty
-    sanitized = {}
-    for k, v in kwargs.items():
-        sanitized_value = sanitize_url_param(v)
-        # Include empty strings explicitly set (like category='')
-        # but skip None values converted to empty
-        if v is not None or sanitized_value:
-            sanitized[k] = sanitized_value
-    return '{0}?{1}'.format(get_url_base(), urlencode(sanitized, 'utf-8'))
+    params = {k: sanitize_url_param(v) for k, v in kwargs.items() if v is not None}
+    return '{0}?{1}'.format(get_url_base(), urlencode(params))
 
 
 def popinfo(message, heading=None, icon=xbmcgui.NOTIFICATION_INFO, time=3000, sound=False):
@@ -256,7 +222,8 @@ def tolistitem(file, addcommands=None):
         set_webshare_id(listitem, file['ident'])
     if 'img' in file:
         listitem.setArt({'thumb': file['img']})
-    if get_filesize_enabled() and 'size' in file and file['size'].isdigit():
+    # str(): the XML may give a list (duplicate tags) or None (empty tag).
+    if get_filesize_enabled() and 'size' in file and str(file['size']).isdigit():
         listitem.setInfo('video', {'size': int(file['size'])})
     listitem.setProperty('IsPlayable', 'true')
 
@@ -268,13 +235,11 @@ def tolistitem(file, addcommands=None):
         state_key = None
     state_cmds = apply_playback_state(listitem, state_key)
 
-    commands = []
-    commands.append((_addon.getLocalizedString(30211), 'RunPlugin(' + get_url(action='info', ident=file['ident']) + ')'))
-    commands.append((_addon.getLocalizedString(30212), 'RunPlugin(' + get_url(action='download', ident=file['ident']) + ')'))
-    commands.extend(state_cmds)
-    if addcommands:
-        commands = commands + addcommands
-    listitem.addContextMenuItems(commands)
+    commands = [
+        (_addon.getLocalizedString(30211), 'RunPlugin(' + get_url(action='info', ident=file['ident']) + ')'),
+        (_addon.getLocalizedString(30212), 'RunPlugin(' + get_url(action='download', ident=file['ident']) + ')'),
+    ]
+    listitem.addContextMenuItems(commands + state_cmds + (addcommands or []))
     return listitem
 
 

@@ -280,3 +280,21 @@ class TestTolistitemAliasState:
     def test_without_aliases_an_alias_row_is_not_read(self):
         li = self._run({'ep:park south|S01E03': self.WATCHED}, {})
         assert 'playcount' not in li._info
+
+
+class TestBadListingData:
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        self.addon = reset_mock_addon()
+
+    def test_custom_format_left_empty_still_labels_with_name(self):
+        from lib import utils
+        self.addon.setSetting('customformat', 'true')
+        assert utils.labelize({'name': 'movie.mkv', 'size': '1024'}) == 'movie.mkv'
+
+    @pytest.mark.parametrize('size', [['1', '2'], None])
+    def test_malformed_size_does_not_crash_listitem(self, size):
+        from lib import utils
+        self.addon.setSetting('resultsize', 'true')
+        li = utils.tolistitem({'ident': 'id1', 'name': 'movie.mkv', 'size': size})
+        assert 'size' not in li._info
