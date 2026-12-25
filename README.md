@@ -131,7 +131,7 @@ plugin.video.yeplaya/              # Root is the plugin itself
 │       └── resource.language.en_gb/
 │           └── strings.po         # Localization strings
 ├── build_zip.sh                   # Build plugin zip (manual)
-├── build_zip.py                   # Build plugin zip (Python)
+├── build_zip.py                   # Same, from Python (runs build_zip.sh)
 ├── repo_generator.py              # Build repository (manual/CI)
 ├── repository.yeplaya/            # Repository addon
 │   ├── addon.xml                  # Points to GitHub for updates
@@ -156,31 +156,30 @@ plugin.video.yeplaya/              # Root is the plugin itself
 
 The addon's behavior is controlled via `resources/settings.xml`:
 
-**Account Settings:**
-- `username` – Webshare.cz username
-- `password` – Webshare.cz password (hidden input)
+**Account:**
+- `wsuser`, `wspass` – Webshare.cz username and password
 - `token` – Session token (auto-managed)
 
-**Search Preferences:**
-- `category` – Default search category filter (Video, Audio, etc.)
-- `sort` – Default sort order (Relevance, Recent, Largest, etc.)
-- `limit` – Results per page (default: 25)
-- `searches` – Number of searches to remember (default: 20)
-
-**Display Options:**
-- `show_size` – Show file size in listings (bool)
-- `label` – Custom label format with `{name}` and `{size}` placeholders
+**Search & Results:**
+- `scategory`, `ssort` – Default search category and sort order
+- `slimit` – Results per page (default: 25)
+- `shistory` – Number of searches to remember (default: 20)
 - `default_view` – Series view (grouped) or flat file list
+- `group_movies`, `filter_irrelevant` – Group movies; hide unrelated results
+- `resultsize` – Show file size
+- `customformat`, `labelformat` – Custom label with `{name}` and `{size}`
 
-**Download Settings:**
-- `download_folder` – Local folder path for downloads
-- `normalize_filenames` – Remove special characters on download (bool)
-- `download_notifications` – Show progress notifications (bool)
+**Playback:** preferred and fallback audio/subtitle language, auto-enable
+subtitles, resume and watched tracking
 
-**Advanced:**
-- `experimental` – Enable experimental features (bool)
-- `group_movies` – Group movies by title and year (bool)
-- `csfd_integration` – Enable CSFD metadata lookup (bool, currently disabled)
+**Random picker:** random episode, next-episode behaviour, random movie
+
+**Downloads:**
+- `dfolder` – Local download folder
+- `dnormalize` – Remove accents from downloaded file names
+- `dnotify` – Progress notifications
+
+**Advanced:** `experimental` features, `show_changelog`
 
 ### Development
 
