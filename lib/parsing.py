@@ -4,7 +4,9 @@
 # License: AGPL v.3 https://www.gnu.org/licenses/agpl-3.0.html
 
 import datetime
+import functools
 import re
+import unicodedata
 
 from lib.keys import season_in_key
 
@@ -17,19 +19,19 @@ _MAX_PARSE_LEN = 300
 try:
     from unidecode import unidecode
 except ImportError:
-    import unicodedata
     def unidecode(text):
-        """Normalize Unicode to ASCII - handles Czech characters."""
-        normalized = unicodedata.normalize('NFKD', text)
-        return ''.join([c for c in normalized if not unicodedata.combining(c)])
+        return _strip_marks(text)
 
 # Compiled regex patterns for performance
+# A separator run is entered at its start only ("(?<!...)" before "[...]+"): without it a long
+# run is retried from every position, quadratic on "a........".
+_NAME_THEN_SEP = r'^(.+?)(?<![\s_\.\-])[\s_\.\-]+'
 # Season/episode marker, groups (season, episode): "S01E05", "S01 E001", "S03.E13", "S02 EP01",
 # "S01EP02", "S3 Ep 05", "S04xE13", "S1x25", "SE1 EP035" (but not the codec in "S01x265" or the "S0XE01" placeholder). A gap or
 # dot between the season and episode part is still ONE marker, else the season digits leak into
 # the series name.
 _SE_MARKER = r'[Ss][Ee]?(\d{1,2})(?:(?<![Ss]0)[xX](?!26[45])[Ee]?|[\s_.\-]{0,3}[Ee][Pp]?[\s.]?)(\d{1,3})'
-_PATTERN_S00E00 = re.compile(r'^(.+?)[\s_\.\-]+[\(\[]?' + _SE_MARKER + r'[\)\]]?')
+_PATTERN_S00E00 = re.compile(_NAME_THEN_SEP + r'[\(\[]?' + _SE_MARKER + r'[\)\]]?')
 # The marker anywhere (movie-vs-series gate): a bracketed/gapped marker next to a year still routes to series.
 EPISODE_MARKER_ANYWHERE = re.compile(
     r'(?<![A-Za-z0-9])(?:' + _SE_MARKER + r'|\d{1,2}x\d{1,3})(?![A-Za-z0-9])')
@@ -38,15 +40,94 @@ EPISODE_MARKER_ANYWHERE = re.compile(
 LEGACY_EPISODE_MARKER_ANYWHERE = re.compile(
     r'(?<![A-Za-z0-9])(?:[Ss]\d{1,2}[Ee]\d{1,3}|\d{1,2}x\d{1,3})(?![A-Za-z0-9])')
 _PATTERN_S00E00_REVERSED = re.compile(r'^' + _SE_MARKER + r'[\s_\.\-]+(.+?)$')  # Episode marker first
-_PATTERN_0x00 = re.compile(r'^(.+?)[\s_\.\-]+[\(\[]?(\d{1,2})x(\d{1,3})[\)\]]?')
+_PATTERN_0x00 = re.compile(_NAME_THEN_SEP + r'[\(\[]?(\d{1,2})x(\d{1,3})[\)\]]?')
 # The marker format before the gap/dot/EP spellings were recognised (legacy-key derivation only).
 _PATTERN_S00E00_LEGACY = re.compile(r'^(.+?)[\s_\.\-]+[\(\[]?[Ss](\d{1,2})[Ee](\d{1,3})[\)\]]?')
-_PATTERN_ABSOLUTE_EP = re.compile(r'^(.+?)[\s\.\-]+(?:ep?\.?\s*)?(\d{1,3})(?!\d)', re.IGNORECASE)
+_PATTERN_ABSOLUTE_EP = re.compile(r'^(.+?)[\s_\.\-]+(?:ep?\.?\s*)?(\d{1,3})(?!\d)', re.IGNORECASE)
+# "Bleach 008 - 17th June": a zero-padded number before the dash is the episode, the rest its title.
+_PATTERN_PADDED_BEFORE_DASH = re.compile(r'^(.+?)(?<![\s_\.])[\s_\.]+(0\d{1,2})\s+-\s+(?=\d{1,3}\.[^\W\d_]{4}|\D)')
+# Czech/Slovak "5. díl" = episode 5.
+_PATTERN_DIL = re.compile(r'^(.+?)(?<![\s_\.\-\(])[\s_\.\-\(]+(\d{1,3})\.\s*(?:d[ií]l|epizoda)(?![a-z])', re.IGNORECASE)
+# "Dark Matter 1-09": season 1, episode 9.
+# the lookahead only spares the quadratic "(.*x.*?)" a name with no such number at all
+_PATTERN_SEASON_DASH_EP = re.compile(r'^(?=.*[1-9]-[0-4]\d)(.*[^\W\d_].*?)(?<![\s_\.])[\s_\.]+([1-9])-(0[1-9]|[1-4]\d)(?![\d\-])')
+# "06x08 Title": marker first.
+_PATTERN_0x00_REVERSED = re.compile(r'^(\d{1,2})x(\d{1,3})(?![\dA-Za-z])[\s_\.\-]+(.+)$')
+# A title ends where release tags begin ("Squid Game 2021 HD CZ tit ...", "Film-akcni-cz").
+# Genre words also occur in titles ("Total Drama"): they are tags only when set off by a
+# delimiter ("Film-horor") or listed with another genre ("akcni komedie").
+_GENRES = r'ak[cč]n[ií]|komedie|horor|krimi|dobrodru[zž]n[yý]|muzik[aá]l|sci[\s._-]?fi|thriller|drama'
+_RE_JUNK = re.compile(
+    r'(?<![^\W_])(?:cz|sk|en|eng|cze|czdab|cztit|dab|dabing|titulky|tit|subs?|dub|hd|fullhd|fhd|uhd|uhdrdv|4k|'
+    r'480p|720p|1080p|2160p|web[\s._-]?(?:dl|rip)|bd[\s._-]?rip|br[\s._-]?rip|dvd[\s._-]?rip|hdtv|bluray|'
+    r'multisubs|novinka|novinky|a[\s._]k[\s._]a|aka|(?P<genre>multi|' + _GENRES + r'))(?![^\W_])', re.IGNORECASE)
+_RE_NEXT_GENRE = re.compile(r'[\s._,\-]+(?:' + _GENRES + r')(?![^\W_])', re.IGNORECASE)
+# Trailing uploader credit: "... by Dyk", "... od zilvar13".
+_RE_UPLOADER = re.compile(r'(?<=[^\s._\-])[\s._\-]+(?:by[\s._]+[^\W_]+|od[\s._]+[^\W\d_]*\d\w*)[\s\-\'._]*$', re.IGNORECASE)
+_RE_SEGMENT = re.compile(r'(\s+-\s+|\s*/\s*)')
+_PUNCT = {ord(c): r for chars, r in (
+    ('\u2010\u2011\u2012\u2013\u2014\u2015\u2212', '-'), ('\u2018\u2019\u201a\u2032\u00b4', "'"),
+    ('\u201c\u201d\u201e\u2033\u00ab\u00bb', '"'), ('\ua789\u2236\u02d0\ufe55', ':'), ('\u2044\u2215', '/'),
+    ('\u00d7', 'x')) for c in chars}
+_PUNCT.update({ord(a): b for a, b in zip('øØłŁđĐı', 'oOlLdDi')})
+_PUNCT.update({ord('ß'): 'ss', ord('æ'): 'ae', ord('Æ'): 'AE', ord('œ'): 'oe', ord('Œ'): 'OE'})
+
+
+def fold_text(text):
+    """Diacritics and typographic punctuation to ASCII, identical with and without unidecode.
+
+    Letters of other scripts are dropped from a name that also has a Latin one ("电锯人 Chainsaw
+    Man"), and kept as they are in a name that has none.
+    """
+    try:
+        text.encode('ascii')
+        return text
+    except UnicodeEncodeError:
+        pass
+    chars = [c for c in unicodedata.normalize('NFKD', text.translate(_PUNCT))
+             if not unicodedata.combining(c)]
+    latin = any(c.isascii() and c.isalpha() for c in chars)
+    return ''.join(c if c.isascii() or (c.isalnum() and not latin) else ' ' for c in chars)
+
+
+@functools.lru_cache(maxsize=4096)
+def core_title(raw_name):
+    """`raw_name` without release tags, cast lists and uploader credits.
+
+    Cut per " - " / "/" segment, so a second title after a tag is kept. The leading word is
+    never a tag ("En route"). Returns the input when nothing would be left.
+    """
+    name = raw_name
+    name = re.sub(r'\((?!\d)[^()]*$', '', name)  # unclosed "(Actor, Actor-"; "(2 díl" tells parts apart
+    name = re.sub(r'\([^()]*,[^()]*,[^()]*\)', ' ', name)
+    out = []
+    for index, part in enumerate(_RE_SEGMENT.split(name)):
+        if index % 2:
+            out.append(part)
+            continue
+        for match in _RE_JUNK.finditer(part):
+            if match.group('genre') and not (part[:match.start()].rstrip(' ')[-1:] in '-([,|'
+                                             or _RE_NEXT_GENRE.match(part, match.end())):
+                continue
+            if index or len(part[:match.start()].strip(' ._-([')) >= 2:
+                part = part[:match.start()].rstrip(' ._-([{,')
+                break
+        out.append(part)
+    name = ''.join(out)
+    credit = _RE_UPLOADER.search(name)
+    # "Naruto Movie 3 by Dyk", "... od zilvar13"; "Kiss Me by Moonlight" is a title: a credit needs
+    # a digit in the name, a gap / dash before it or a number / bracket right before it
+    if credit and len(re.findall(r'[^\W_]+', name[:credit.start()])) >= 2 and (
+            re.search(r'\d', credit.group()) or credit.group()[:2] in ('  ', ' -')
+            or name[:credit.start()].rstrip(' ._-')[-1:] in '0123456789)]'):
+        name = name[:credit.start()]
+    name = re.sub(r'(?:\s+-\s+|\s*/\s*)+$', '', name).lstrip(' ._-,').rstrip(' ._-,([')
+    return name if len(name) >= 2 else raw_name
 # Prefer a spaced " - N" dash before the general pattern so titles with an
 # earlier bare number ("Show - Part 2 - 05") bind the episode after the LAST
 # " - " rather than the first number. Strictly more restrictive, so it only
 # reorders which number binds; when it doesn't match, the general one is used.
-_PATTERN_ABSOLUTE_EP_DASH = re.compile(r'^(.+?)\s+-\s+(?:ep?\.?\s*)?(\d{1,3})(?!\d)', re.IGNORECASE)
+_PATTERN_ABSOLUTE_EP_DASH = re.compile(r'^(.+?)[\s_]+-[\s_]+(?:ep?\.?\s*)?(\d{1,3})(?!\d)', re.IGNORECASE)
 # `Name NN - MM`: the 1-2 digit token before the dash is either the season or a part of the name.
 _PATTERN_BARE_SEASON_BEFORE_DASH = re.compile(r'^(.*\S)\s+(\d{1,2})$')
 # "Season 2", "2nd Season", and the bare "S3" / "S 3" token ("Jujutsu Kaisen S3 - 01"). A digit
@@ -94,7 +175,8 @@ _RE_LANG_ONLY = re.compile(
 # real titles that merely start like a code ("En route", "It") stay possible aliases.
 _RE_LANG_LEAD = re.compile(r'^(?:CZ|SK|EN)(?=[\s._-]|$)')
 _RE_RELEASE_LABEL = re.compile(
-    r'^(?:the\s+)?(?:movie|film|ova|oad|ona|special|specials|extras?|bonus|complete|collection|trailer|sample)$',
+    r'^(?:(?:the\s+)?(?:movie|film|ova|oad|ona|special|specials|extras?|bonus|complete|collection|trailer|sample)'
+    r'|(?:part|pt|d[ií]l|[cč]ast)\b.*)$',   # "Dune - Part Two" is one title
     re.IGNORECASE)
 _RE_DOTTED_DASH = re.compile(r'[._]-[._]')
 _RE_SPACED_DASH = re.compile(r'\s[-\u2013\u2014]\s')
@@ -102,7 +184,6 @@ _RE_UPPER_START = re.compile(r'[A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ]')
 _PATTERN_LANG = re.compile(r'\b(CZ|EN|SK|DE|FR|ES|IT|PL|RU|JP|KR)\b|[\(\[](?:CZ|EN|SK|DE|FR|ES|IT|PL|RU|JP|KR)[\)\]]', re.IGNORECASE)
 _PATTERN_SEPARATORS = re.compile(r'[\-_\.\,\:\;]+')
 _PATTERN_EPISODE_MARKER = re.compile(r'\b[Ss]\d{1,2}[Ee]\d{1,3}\b')
-_PATTERN_MOVIE_YEAR = re.compile(r'^(.+?)[\s_\.\-]*[\(\[]?((?:19|20)\d{2})(?!x\d{3,4})[\)\]]?')
 _RE_RELEASE_GROUP = re.compile(r'[-\s]+(sparks|fgt|yify|yts|rarbg|etrg|ettv|fum|shitbox|ion10|fleet|cmrg|evo|geckos|playnow|demand|ntb|drones|strife|megusta|nogrp|mkvcage|galaxytv|stuttershit|lama|tbs|nhanc3|afg|qoq|wrd|joy|cinefile|fle|dr|lena)\s*$', re.IGNORECASE)
 
 
@@ -238,13 +319,12 @@ def parse_quality_metadata(filename):
 _RE_EP_TITLE_ARTICLE = re.compile(r'^(a|an|the)\s', re.IGNORECASE)
 
 
-def _norm_title_eq(name1, name2):
-    """True if two names are the same title written differently.
+# Older versions read "Dune [Part 1]" as two names (alias derivation only).
+_RE_LEGACY_PART = re.compile(r'^(.+?)(?:\s*[\[(]|\s+-\s+)((?:part|pt|d[ií]l|[cč]ast)\b[^\])]*)', re.IGNORECASE)
 
-    Folds to ASCII lowercase AND strips punctuation + leading article so
-    "Spider-Man"=="SpiderMan", "Batman"=="The Batman" register as equal and
-    don't get treated as a bogus dual-name pair (audit finding #32).
-    """
+
+def _norm_title_eq(name1, name2):
+    """True for one title written differently ("Spider-Man"/"SpiderMan", "The Batman"/"Batman")."""
     from unicodedata import normalize
 
     def norm(s):
@@ -256,14 +336,7 @@ def _norm_title_eq(name1, name2):
 
 
 def _looks_like_episode_title(name2):
-    """Heuristic: is name2 a descriptive episode title rather than a CzSk alias?
-
-    Dual-name aliases are short title-like phrases (1-2 words, e.g. "Tucnak",
-    "The Penguin"); episode titles after " - " are wordy ("A Study in Pink",
-    "The Blind Banker", "The Great Game"). Use word count (>=3) as the signal —
-    NOT the leading article alone, since legit aliases like "The Penguin" are
-    article-led too.
-    """
+    """Three or more words read as an episode title, not a second name of the show."""
     return len(name2.split()) >= 3
 
 
@@ -293,13 +366,7 @@ def legacy_site_prefix_key(filename):
 
 
 def _strip_episode_title_suffix(raw_name):
-    """Drop a descriptive ' - <episode title>' suffix from a series name.
-
-    "Sherlock - A Study in Pink" -> "Sherlock". Only fires when the suffix is a
-    wordy episode title (>=3 words) AND the pair is NOT a dual-name alias, so
-    legit dual names ("The Penguin - Tucnak") and short suffixes are untouched.
-    Prevents one series fragmenting into one canonical key per episode (#16).
-    """
+    """"Sherlock - A Study in Pink" -> "Sherlock"; dual names ("The Penguin - Tucnak") stay."""
     # an en/em dash between spaces is the same separator as ' - '
     parts = _RE_SPACED_DASH.split(raw_name, maxsplit=1)
     if len(parts) != 2:
@@ -399,7 +466,6 @@ def extract_dual_names(raw_name):
             # Reject name2 that is actually metadata (episode number/marker,
             # quality/codec, year) or a descriptive episode title rather than a
             # CzSk alias. Single source of truth: _dual_name2_is_false_positive
-            # (audit round-2 #5/#10 — was duplicated inline here).
             if _dual_name2_is_false_positive(name2):
                 return None
 
@@ -417,7 +483,7 @@ def extract_dual_names(raw_name):
 
         # Same-title-written-differently and metadata false positives must be
         # rejected here too — this branch previously had no metadata guard and
-        # used a raw NFKD compare instead of the shared helpers (round-2 #5/#20).
+        # used a raw NFKD compare instead of the shared helpers.
         if _norm_title_eq(name1, name2) or _dual_name2_is_false_positive(name2):
             return None
 
@@ -438,7 +504,7 @@ def extract_dual_names(raw_name):
             name2 = parts[1].strip()
             # Apply the same false-positive guards as the other branches: a
             # slash before metadata ("Inception / 1080p", "/ 2010", "/ S01E01")
-            # or an episode title is not a dual-name pair (audit finding #33).
+            # or an episode title is not a dual-name pair.
             if (name1 and name2 and len(name1) > 1 and len(name2) > 1
                     and not _norm_title_eq(name1, name2)
                     and not _dual_name2_is_false_positive(name2)):
@@ -488,7 +554,35 @@ def _normalize_roman_numerals(name):
     return _RE_ROMAN.sub(replace_roman, name)
 
 
+# "Office (US)" tells two shows apart: the tag outlives the bracket stripping.
+_RE_COUNTRY_TAG = re.compile(r'[\(\[](US|UK|AU|NZ)[\)\]]')
+
+
+# Title spans repeat across the versions of one file: the three cleaners are cached (pure functions).
+@functools.lru_cache(maxsize=4096)
 def clean_series_name(name):
+    """Canonical form of a title: fold_text first, then the cleaning below."""
+    return _clean_name(_RE_COUNTRY_TAG.sub(r' \1 ', fold_text(name)))
+
+
+def legacy_names(name):
+    """What clean_series_name gave before fold_text, with and without unidecode (aliases only)."""
+    if name.isascii():  # both transliterations leave ASCII alone
+        return {_clean_name(name)}
+    return {_clean_name(name, unidecode), _clean_name(name, _strip_marks)}
+
+
+def _strip_marks(text):
+    return ''.join(c for c in unicodedata.normalize('NFKD', text) if not unicodedata.combining(c))
+
+
+def legacy_name(name):
+    """The pre-fold_text key as this installation computed it."""
+    return _clean_name(name, unidecode)
+
+
+@functools.lru_cache(maxsize=4096)
+def _clean_name(name, transliterate=None):
     """Aggressively normalize series name for grouping.
 
     Removes: quality, codec, audio, language tags, separators, year tags
@@ -513,7 +607,8 @@ def clean_series_name(name):
     name = ' '.join(name.split())
     # Strip release group tags from end
     name = _RE_RELEASE_GROUP.sub('', name)
-    name = unidecode(name)
+    if transliterate:
+        name = transliterate(name)
     name = name.strip().lower()
 
     # Normalize Roman numerals to Arabic (only standalone: I, II, III, IV, V, etc.)
@@ -545,16 +640,6 @@ def clean_series_name(name):
     return name.strip()
 
 
-def get_word_set_key(name):
-    """Get sorted word set for order-independent matching.
-
-    Used in merge phase to detect series with same words but different order.
-    Example: "south park" and "park south" both return "park south"
-    """
-    words = sorted(set(name.split()))
-    return ' '.join(words)
-
-
 def extract_language_tag(filename):
     """Extract language code from filename.
 
@@ -576,7 +661,10 @@ def get_display_name(filename):
     """Extract display-friendly series name (preserves case)."""
     match = match_episode_marker(filename)
     glued = _match_glued_episode(filename)
-    if match:
+    reverse = _PATTERN_S00E00_REVERSED.match(filename) or _PATTERN_0x00_REVERSED.match(filename)
+    if reverse and not match:
+        raw_name = re.sub(r'\.\w{2,4}$|[\s_]+-[\s_].*$', '', reverse.group(3)).strip(' .-_')
+    elif match:
         raw_name = _strip_episode_title_suffix(match.group(1))
     elif glued:
         raw_name = glued.group(1)
@@ -603,16 +691,7 @@ def get_display_name(filename):
 # ============================================================================
 
 def extract_season_from_text(filename):
-    """Extract season number from text markers like "2nd Season", "Season 2".
-
-    Returns:
-        tuple: (season_number, cleaned_filename) or (None, filename) if no season text found
-
-    Examples:
-        "Mashle 2nd Season - 01.mkv" -> (2, "Mashle - 01.mkv")
-        "Series Season 3 E05.mkv" -> (3, "Series E05.mkv")
-        "Normal S01E01.mkv" -> (None, "Normal S01E01.mkv")
-    """
+    """(season, filename without the text) for "2nd Season" / "Season 2" / "S3", else (None, filename)."""
     return _strip_season_text(filename, _PATTERN_SEASON_TEXT, first_only=False)
 
 
@@ -628,7 +707,7 @@ def _strip_season_text(filename, pattern, first_only):
         # Remove the season text span, keeping the head (series name) and tail
         # (episode separator + number) intact. Tidy ONLY the seam left by the
         # removal — do NOT collapse separators across the whole string, which
-        # corrupted the episode dash and re-inserted it at the wrong position (#34).
+        # corrupted the episode dash and re-inserted it at the wrong position.
         head = filename[:match.start()].rstrip(' -_.')
         tail = filename[match.end():].lstrip(' _.')  # keep a leading '-' on the tail
         cleaned = '{} {}'.format(head, tail) if (head and tail) else (head or tail)
@@ -665,7 +744,7 @@ def _with_legacy_name(info, legacy_raw, leaked_season=None):
     `leaked_season` the old name only counts when it carried that season's token: otherwise
     the old parser bound the number elsewhere or rejected the file, and no such key existed.
     """
-    legacy = clean_series_name(legacy_raw) if legacy_raw else None
+    legacy = legacy_name(legacy_raw) if legacy_raw else None
     if legacy and leaked_season is not None and season_in_key(legacy) != leaked_season:
         return info
     if legacy and legacy != info['series_name']:
@@ -685,7 +764,7 @@ def _legacy_absolute_name(filename, until=None):
 def _season_reading(raw_name):
     """The `Name NN - MM` season reading of a dash-bound name ({'series_name', 'season'}), else None."""
     found = _PATTERN_BARE_SEASON_BEFORE_DASH.match(raw_name.rstrip(' .-_'))
-    base = clean_series_name(found.group(1)) if found else None
+    base = clean_series_name(core_title(found.group(1))) if found else None
     if not base or len(base) < 2 or not int(found.group(2)):
         return None
     return {'series_name': base, 'season': int(found.group(2))}
@@ -701,6 +780,12 @@ def apply_season_readings(infos):
     a switched file keeps its absolute-reading name as `legacy_series_name` so rows and favorites
     stored under it still resolve.
     """
+    # A weak reading ("Barbie a 12 tancicich princezen": title goes on after a bare number) stands
+    # only next to another file of that name.
+    firm = {i['series_name'] for i in infos if i and i.get('is_series') and not i.get('weak')}
+    for index, info in enumerate(infos):
+        if info and info.get('weak') and info['series_name'] not in firm:
+            infos[index] = None
     seen = {}
     for info in infos:
         if info and info.get('is_series') and 'season_reading' not in info:
@@ -713,26 +798,114 @@ def apply_season_readings(infos):
             info['season'] = reading['season']
 
 
-def parse_episode_info(filename, legacy_site=False):
-    """Parse TV series info from filename.
-
-    Supports multiple episode numbering formats:
-    - S##E## format: "Series S01E05.mkv", "(S01E05)", "[S01E05]"
-    - ##x## format: "Series 1x05.mkv"
-    - Absolute episode: "Series - 05.mkv", "Series 377.mkv"
-    - Season text: "Series 2nd Season - 01.mkv"
-    - Release groups: Strips leading tags like "[SubsPlease]" or "(Lena)"
-
-    Returns dict or None:
-    {
-        'is_series': True,
-        'series_name': 'the walking dead',
-        'season': 1,
-        'episode': 5,
-        'original_name': filename
-    }
-    `legacy_site` (key derivation only): read the filename with the site-prefix list older versions used.
+def apply_title_years(infos):
+    """Two shows of one title ("Doctor Who 1963" / "2005"): when years five or more apart each
+    start a season 1, the less common ones keep their year in the key. `infos` is updated in place.
     """
+    shows = {}
+    for info in infos:
+        if info and info.get('title_year'):
+            years = shows.setdefault(info['series_name'], {})
+            count, first = years.get(info['title_year'], (0, False))
+            years[info['title_year']] = (count + 1, first or info['season'] == 1)
+    for info in infos:
+        year = info.get('title_year') if info else None
+        years = shows.get(info['series_name']) if year else None
+        if not years or not all(first for _, first in years.values()):
+            continue
+        main = min(years, key=lambda y: (-years[y][0], -y))
+        if year != main and abs(year - main) >= 5:
+            info.setdefault('legacy_series_name', info['series_name'])
+            info['series_name'] = '{} {}'.format(info['series_name'], year)
+
+
+def _series_info(raw_name, season, episode, filename, old_name=None):
+    """Result dict of one episode file; records the keys the uncut / unfolded name gave."""
+    name = clean_series_name(core_title(raw_name))
+    name = re.sub(r'(?<=\S) v\d$', '', name)  # release version, "Solo Leveling V2"
+    info = {'is_series': True, 'series_name': name, 'season': season, 'episode': episode,
+            'original_name': filename}
+    year = _PATTERN_YEAR.search(raw_name)
+    if year and re.search(r'[^\W\d_]', name):
+        info['title_year'] = int(year.group().strip('[]'))
+    old = (legacy_names(old_name or raw_name) | {clean_series_name(raw_name)}) - {name, ''}
+    if old:
+        info['legacy_names'] = sorted(old)
+    return info
+
+
+# A number glued to the title or four digits long ("Naruto176", "one piece 1029").
+_PATTERN_SIBLING = re.compile(r'^(.*?[^\W\d_])[\s_.\-]*(\d{3,4})(?:\s*-\s*\d{3,4})?\.[A-Za-z0-9]{2,4}$')
+
+
+def adopt_episodes(names, infos):
+    """Read a bare 3-4 digit number as an episode when other files already form that series.
+
+    Alone such a name says nothing ("Apollo13", "Fahrenheit451"), so two siblings are needed and a
+    year-like number never counts. `infos` is updated in place.
+    """
+    seen = {}
+    for info in infos:
+        if info and info.get('is_series'):
+            seen[info['series_name']] = seen.get(info['series_name'], 0) + 1
+    for index, filename in enumerate(names):
+        if infos[index] is None and filename:
+            filename = re.sub(r'^[\(\[][^)\]]*[\)\]]\s*', '', strip_site_prefix(filename[:_MAX_PARSE_LEN]))
+            found = _PATTERN_SIBLING.match(filename)
+            if found and not 1900 <= int(found.group(2)) <= 2099 and int(found.group(2)):
+                info = _series_info(found.group(1), 1, int(found.group(2)), filename)
+                if seen.get(info['series_name'], 0) >= 2:
+                    infos[index] = info
+
+
+def movie_title(filename):
+    """(title key, core raw title) of a movie file name that states no year."""
+    name = _RE_LIST_INDEX.sub('', strip_site_prefix(filename[:_MAX_PARSE_LEN]))
+    name = re.sub(r'^(?:[\(\[][^)\]]*[\)\]]\s*)+', '', _RE_FILE_EXT_STRIP.sub('', name))
+    raw = core_title(name)
+    return clean_series_name(raw), raw
+
+
+def title_segments(raw_title):
+    """The parts of a title written with " - ", "/" or brackets, each cleaned."""
+    title = core_title(raw_title).replace('_', ' ')
+    parts = re.split(r'\s+[-\u2013\u2014]\s+|\s*/\s*|[()\[\]]', title)
+    halves = title.split('-')
+    if len(halves) == 2 and clean_series_name(halves[0]) == clean_series_name(halves[1]):
+        parts = halves  # "joker-joker"
+
+    return {clean_series_name(p) for p in parts} - {''}
+
+
+def has_episode_marker(filename):
+    """An episode coordinate that outweighs a release year in the same name."""
+    return bool(EPISODE_MARKER_ANYWHERE.search(filename) or _PATTERN_SEASON_DASH_EP.match(filename))
+
+
+def is_part_numbered(filename):
+    """Czech "N. dil": an episode, or with a release year one half of a film."""
+    return bool(_PATTERN_DIL.match(filename))
+
+
+def settle_dated_parts(infos, dated):
+    """`dated` {index: year} of "N. dil" files that state a year: episodes only when the show has
+    another part of that year or ordinary episodes, else films (`infos` entry dropped)."""
+    parts, plain = {}, set()
+    for index, info in enumerate(infos):
+        if info and info.get('is_series'):
+            if index in dated:
+                parts.setdefault((info['series_name'], dated[index]), set()).add(info['episode'])
+            else:
+                plain.add(info['series_name'])
+    for index, year in dated.items():
+        info = infos[index]
+        if info and len(parts[info['series_name'], year]) < 2 and info['series_name'] not in plain:
+            infos[index] = None
+
+
+def parse_episode_info(filename, legacy_site=False):
+    """{'is_series', 'series_name', 'season', 'episode', 'original_name'} of an episode file, else None.
+    `legacy_site` (key derivation only): the site-prefix list older versions used."""
     # Cap length before regex work: the lazy `(.+?)[\s_.\-]+` patterns below
     # backtrack O(n^2) on pathological separator runs. Real filenames are well
     # under this; the cap keeps a crafted/decorative name from freezing the UI.
@@ -754,19 +927,13 @@ def parse_episode_info(filename, legacy_site=False):
             episode = int(match.group(3))
         except (ValueError, TypeError):
             return None
-        series_name = clean_series_name(_strip_episode_title_suffix(raw_name))
         strict = _PATTERN_S00E00_LEGACY.match(filename)
         if strict:
             legacy_raw = _strip_episode_title_suffix(strict.group(1))
         else:  # gap/dot/EP spelling: the season stayed in the name
             legacy_raw = _legacy_absolute_name(filename) if match.re is _PATTERN_S00E00 else None
-        return _with_legacy_name({
-            'is_series': True,
-            'series_name': series_name,
-            'season': season,
-            'episode': episode,
-            'original_name': filename
-        }, legacy_raw, None if strict else season)
+        info = _series_info(_strip_episode_title_suffix(raw_name), season, episode, filename)
+        return _with_legacy_name(info, legacy_raw, None if strict else season)
 
     # Try S##E## format (reversed: episode marker first, like "S01E02 Chainsaw Man")
     match = _PATTERN_S00E00_REVERSED.match(filename)
@@ -789,15 +956,9 @@ def parse_episode_info(filename, legacy_site=False):
         # which would otherwise yield a phantom series named "mkv"/"avi".
         if re.match(r'^(mkv|avi|mp4|m4v|wmv|flv|webm|mov)$', raw_name, re.IGNORECASE):
             raw_name = ''
-        series_name = clean_series_name(raw_name)
-        if series_name and len(series_name) >= 2:  # Make sure we got a valid series name
-            return {
-                'is_series': True,
-                'series_name': series_name,
-                'season': season,
-                'episode': episode,
-                'original_name': filename
-            }
+        info = _series_info(raw_name, season, episode, filename)
+        if len(info['series_name']) >= 2:  # Make sure we got a valid series name
+            return info
 
     # Try ##x## format
     match = _PATTERN_0x00.match(filename)
@@ -808,14 +969,22 @@ def parse_episode_info(filename, legacy_site=False):
             episode = int(match.group(3))
         except (ValueError, TypeError):
             return None
-        series_name = clean_series_name(_strip_episode_title_suffix(raw_name))
-        return {
-            'is_series': True,
-            'series_name': series_name,
-            'season': season,
-            'episode': episode,
-            'original_name': filename
-        }
+        return _series_info(_strip_episode_title_suffix(raw_name), season, episode, filename)
+
+    match = _PATTERN_0x00_REVERSED.match(filename)
+    if match:
+        info = _series_info(re.sub(r'\.\w{2,4}$|\s+-\s.*$', '', match.group(3)),
+                            int(match.group(1)), int(match.group(2)), filename)
+        if len(info['series_name']) >= 2:
+            return info
+
+    for pattern, season in ((_PATTERN_DIL, None), (_PATTERN_SEASON_DASH_EP, 2)):
+        match = pattern.match(filename)
+        if match:
+            found = int(match.group(season)) if season else 1
+            info = _series_info(match.group(1), found, int(match.group(3 if season else 2)), filename)
+            if len(info['series_name']) >= 2:
+                return info
 
     # Single word glued to its zero-padded absolute number ("Naruto066-067.mkv"): first number
     # of a range is the episode.
@@ -833,19 +1002,29 @@ def parse_episode_info(filename, legacy_site=False):
     # First check for season text markers
     season_from_text, cleaned_filename = extract_season_from_text(filename)
 
-    match = _PATTERN_ABSOLUTE_EP_DASH.match(cleaned_filename) or _PATTERN_ABSOLUTE_EP.match(cleaned_filename)
+    if _RE_DATE.search(cleaned_filename):
+        return None
+
+    match = (_PATTERN_PADDED_BEFORE_DASH.match(cleaned_filename)
+             or _PATTERN_ABSOLUTE_EP_DASH.match(cleaned_filename)
+             or _PATTERN_ABSOLUTE_EP.match(cleaned_filename))
     if match:
         raw_name = match.group(1)
         episode_str = match.group(2)
 
         # Check if this looks like a quality/codec/audio marker
-        match_end = match.end()
+        match_end = match.end(2)
 
         if _RE_SPEC_NOT_EPISODE.match(cleaned_filename, match.start(2)):
             return None
 
         # Skip quality markers like "720p", "1080p"
         if match_end < len(cleaned_filename) and cleaned_filename[match_end:match_end+1].lower() == 'p':
+            return None
+
+        # "... 10b" is a bit depth, "Movie - 06" numbers a film.
+        if (re.match(r'b(?![^\W_])', cleaned_filename[match_end:])
+                or re.search(r'(?<![^\W_])movie[\s_.\-]*$', cleaned_filename[:match.start(2)], re.IGNORECASE)):
             return None
 
         # Skip audio channel markers like "AAC5.1", "DD5.1", "AC3 5.1", "DD7.1"
@@ -883,7 +1062,7 @@ def parse_episode_info(filename, legacy_site=False):
         # Use extracted season or default to 1
         season = season_from_text if season_from_text else 1
 
-        series_name = clean_series_name(raw_name)
+        series_name = clean_series_name(core_title(raw_name))
 
         # Additional validation: series name should not be empty
         if not series_name or len(series_name) < 2:
@@ -895,9 +1074,11 @@ def parse_episode_info(filename, legacy_site=False):
         # Require a real "ep"/"episode" token, not any word containing the
         # letters "ep" ("Deep 2", "Steep 3", "Sleepers"), which would otherwise
         # bypass the sequel-number guard below and mis-parse a movie as a series.
-        has_ep_marker = bool(re.search(r'\bep\b|\bep\.?\s*\d|\bepisode\b',
+        has_ep_marker = bool(re.search(r'\bep\b|\bep\.?\s*\d|\bepisode\b|\bepizoda\b',
                                        cleaned_filename, re.IGNORECASE))
-        if not has_ep_marker:
+        gap = cleaned_filename[match.end(1):match.start(2)]
+        padded = episode_str.startswith('0') and len(episode_str) > 1
+        if not has_ep_marker and not (padded and '-' in gap):
             # Require either multiple words OR longer single word (6+ chars)
             words = series_name.split()
             if len(words) == 1 and len(series_name) < 6:
@@ -907,17 +1088,17 @@ def parse_episode_info(filename, legacy_site=False):
             # non-zero digit with NO dash separator and NO ep marker is almost
             # always a sequel number, not an absolute episode (which are
             # zero-padded "01", multi-digit, dash-separated, or marker-tagged).
-            gap = cleaned_filename[match.end(1):match.start(2)]
             if ('-' not in gap and len(episode_str) == 1 and episode_str != '0'):
                 return None
 
-        info = _with_legacy_name({
-            'is_series': True,
-            'series_name': series_name,
-            'season': season,
-            'episode': int(episode) if isinstance(episode, float) and episode.is_integer() else episode,
-            'original_name': filename
-        }, _legacy_absolute_name(filename, until=cleaned_filename), season_from_text)
+        info = _series_info(raw_name, season,
+                            int(episode) if isinstance(episode, float) and episode.is_integer() else episode, filename)
+        info = _with_legacy_name(info, _legacy_absolute_name(filename, until=cleaned_filename), season_from_text)
+        tail = _RE_FILE_EXT_STRIP.sub('', cleaned_filename[match_end:])
+        if ('-' not in gap and not has_ep_marker and not padded and len(episode_str) < 3
+                and not re.match(r'[\s_.]*[-\u2013\u2014:]', tail)
+                and sum(not _RE_JUNK.fullmatch(w) for w in re.findall(r'[^\W\d_]{2,}', tail)) >= 2):
+            info['weak'] = True
         reading = _season_reading(raw_name) if match.re is _PATTERN_ABSOLUTE_EP_DASH and not season_from_text else None
         if reading:
             info['season_reading'] = reading
@@ -930,7 +1111,7 @@ def parse_episode_info(filename, legacy_site=False):
 # the RELEASE year rather than a title-embedded number like "2049"/"2000".
 # The `(?!x\d{3,4})` lookahead rejects a WIDTH that is part of a resolution
 # ("1920x1080", "2020x1080") so the resolution width is never read as the
-# release year (audit round-2 #2/#3).
+# release year.
 # "1920i"/"1080p"-style interlaced/progressive tokens are not years either.
 _RE_YEAR_TOKEN_SCAN = re.compile(r'[\(\[]?(?<!\d)((?:19|20)\d{2})(?!\d|x\d{3,4}|[ip](?![A-Za-z]))[\)\]]?')
 _RE_BRACKETED_YEAR = re.compile(r'[\(\[]((?:19|20)\d{2})(?!x\d{3,4})[\)\]]')
@@ -941,32 +1122,29 @@ _RE_FILE_EXT_STRIP = re.compile(
     re.IGNORECASE)
 
 
+# "18.Barbie - ...": the place in an uploader's list ("12.Angry.Men" is a dotted title)
+_RE_LIST_INDEX = re.compile(r'^(\d{1,2})\.(?=[^\W\d_]{3,}(?:[ \-]|\.\1\.))')  # or "2.Blade.2." 
+# "Attack on Titan 2015 Part2": the half is named after the year
+_RE_PART_AFTER_YEAR = re.compile(r'[\)\]]?[\s._\-]*((?:part|pt)[\s._]?\d)(?![^\W_])', re.IGNORECASE)
+# "r.2020" is Czech "rok 2020"
+_RE_YEAR_WORD = re.compile(r'(?<=[^\W_])[\s._]+r\.?$')
+# "15.01.2024": a day, not an episode
+_RE_DATE = re.compile(r'\d{2}[\s._\-]\d{2}[\s._\-](?:19|20)\d{2}(?!\d)')
+# A date before the year is a broadcast, not a title: "The Daily Show 15.01.2024"
+_RE_BROADCAST_DATE = re.compile(r'(?<!\d)(?:0[1-9]|[12]\d|3[01])[\s._\-](?:0[1-9]|1[0-2])$')
+
+
 def _select_movie_year(filename):
-    """Pick the release year and the title text preceding it.
-
-    Returns (raw_title, year) or None. Resolution order:
-      1. A bracketed/parenthesized (19|20)\\d{2} = the release year (uploaders
-         wrap the real year: "Death Race 2000 (1975)" -> 1975). The title is
-         the text before the bracket, or — for the "(2010) Title" convention —
-         the text AFTER it when nothing precedes it.
-      2. Otherwise the LAST plausible (19|20)\\d{2} token that is <= current+2,
-         with the title being everything before it.
-
-    Limitation: a BARE trailing year is taken as the release year, so
-    "Death Race 2000.mkv" yields year 2000 / title "Death Race". A bare title
-    number and a real release year are indistinguishable by surface form; to
-    keep an in-title number ("Death Race 2000", "Space 1999"), supply the real
-    year in brackets ("Death Race 2000 (1975)") — rule 1 then wins. A leading
-    implausible-future number ("2049") is left in the title via the plausibility
-    cap.
-    """
+    """(title text, release year) or None. A bracketed year wins ("Death Race 2000 (1975)"),
+    else the last plausible bare one; so a bare trailing number reads as the year."""
     # Strip leading release-group tags ("[FLE] ", "(Lena) ", "[FLE][YIFY] ")
     # so they don't leak into the title or get mistaken for the year token.
     # A bracket whose content is JUST a year ("(2010)") is NOT a release-group
     # tag — it is the release year for a "(2010) Title" name — so the lookahead
-    # leaves it in place for rule 1 to consume (audit round-2 #5).
+    # leaves it in place for rule 1 to consume.
     filename = re.sub(
         r'^(?:[\(\[](?!(?:19|20)\d{2}[\)\]])[^)\]]*[\)\]]\s*)+', '', filename)
+    filename = _RE_LIST_INDEX.sub('', filename)
 
     # 1. bracketed year wins (it's an explicit release-year tag)
     bm = _RE_BRACKETED_YEAR.search(filename)
@@ -974,6 +1152,10 @@ def _select_movie_year(filename):
         year = int(bm.group(1))
         if year <= _CURRENT_YEAR + 2:
             raw_title = filename[:bm.start()].strip(' .-_([')
+            after = _RE_FILE_EXT_STRIP.sub('', filename[bm.end():]).strip(' .-_)]')
+            if raw_title and filename[:bm.start()].rstrip(' ([').endswith(' -') and len(core_title(after)) >= 2 \
+                    and not _RE_JUNK.match(after):
+                return '{} - {}'.format(raw_title, after), year
             if raw_title:
                 return raw_title, year
             # "(2010) Title": nothing precedes the year — the title follows it.
@@ -981,8 +1163,6 @@ def _select_movie_year(filename):
             # title-before-year path never carries (the year precedes it). Only
             # a KNOWN extension is stripped — a blanket ".<2-4 alnum>$" would
             # also eat dotted sequel suffixes ("Rocky.IV" -> "Rocky").
-            after = filename[bm.end():].strip(' .-_)]')
-            after = _RE_FILE_EXT_STRIP.sub('', after).strip(' .-_')
             if after:
                 return after, year
 
@@ -995,23 +1175,26 @@ def _select_movie_year(filename):
         pos, year = plausible[-1]
         raw_title = filename[:pos].strip(' .-_([')
         if raw_title:
-            return raw_title, year
+            part = _RE_PART_AFTER_YEAR.match(filename, pos + len(str(year)))
+            raw_title = _RE_YEAR_WORD.sub('', raw_title)  # "Tenet r.2020"
+            return ('{} {}'.format(raw_title, part.group(1)) if part else raw_title), year
+        # "2024 - Title": a leading year with the title after it
+        after = _RE_FILE_EXT_STRIP.sub('', filename)[pos:].lstrip('([')[4:].strip(' .-_)]')
+        if len(plausible) == 1 and after:
+            return after, year
     return None
 
 
+@functools.lru_cache(maxsize=8192)  # read again by the movie passes; callers never mutate it
 def parse_movie_info(filename, legacy_site=False):
-    """Extract movie title and year from filename.
-
-    Returns:
-        {'is_movie': True, 'title': str, 'year': int, 'raw_title': str, 'dual_names': tuple|None}
-        or None if not a movie pattern
-    `legacy_site` (key derivation only): read the filename with the site-prefix list older versions used.
-    """
+    """{'is_movie', 'title', 'year', 'raw_title', 'dual_names', ...} of a file stating a year, else None.
+    `legacy_site` (key derivation only): the site-prefix list older versions used."""
     if filename and len(filename) > _MAX_PARSE_LEN:
         filename = filename[:_MAX_PARSE_LEN]
     filename = strip_site_prefix(filename, legacy_site)
     selected = _select_movie_year(filename)
-    if selected:
+    index = _RE_LIST_INDEX.match(filename)
+    if selected and not _RE_BROADCAST_DATE.search(selected[0]):
         raw_title, year = selected
 
         # Validate title: must have at least 2 alphanumeric chars
@@ -1020,7 +1203,7 @@ def parse_movie_info(filename, legacy_site=False):
         if alnum_chars < 2:
             return None
 
-        clean_title = clean_series_name(raw_title)
+        clean_title = clean_series_name(core_title(raw_title))
 
         # Handle year-as-name edge case (e.g., movie "2012", series "1883")
         # If cleaning removed everything and raw title IS a 4-digit year, preserve it
@@ -1031,14 +1214,23 @@ def parse_movie_info(filename, legacy_site=False):
             else:
                 return None
 
-        dual_names = extract_dual_names(raw_title)
+        dual_names = extract_dual_names(core_title(raw_title))
 
-        return {
+        part = _RE_LEGACY_PART.match(raw_title)
+        info = {
             'is_movie': True,
             'title': clean_title,
             'year': year,
             'raw_title': raw_title,
-            'dual_names': dual_names
+            'dual_names': dual_names,
+            # "Director - (2019) Title" used to be keyed by what preceded the year
+            'legacy_titles': sorted(legacy_names(raw_title) | (
+                legacy_names(index.group() + raw_title) if index else set())),
+            'legacy_dual_names': part.groups() if part else extract_dual_names(raw_title),
         }
+        if ' - ' in raw_title and raw_title not in filename:
+            # "Director - (2019) Title" used to be keyed by what preceded the year
+            info.update(legacy_titles=sorted(legacy_names(raw_title.split(' - ')[0])), legacy_dual_names=None)
+        return info
     return None
 

@@ -71,7 +71,7 @@ def test_season_up_to_the_highest_evidenced_season_is_read_as_a_season():
 
 
 # Several colliding episodes keep the absolute-reading group apart from its base (merge guard,
-# _only_collisions), so the key it was read under stays visible.
+# matching.only_collisions), so the key it was read under stays visible.
 def test_season_above_the_highest_evidenced_season_stays_absolute():
     result = run(explicit('Mashle', 2) + dashed('Mashle', 5, [1, 2, 3, 4]))
     assert layouts(result) == {'mashle': {1: [1, 2, 3], 2: [1, 2, 3]}, 'mashle 05': {1: [1, 2, 3, 4]}}

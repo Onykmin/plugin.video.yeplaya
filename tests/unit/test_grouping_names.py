@@ -9,7 +9,7 @@ import pytest
 
 from lib.parsing import (
     clean_series_name, extract_dual_names, extract_season_from_text,
-    get_word_set_key, parse_episode_info, parse_movie_info,
+    parse_episode_info, parse_movie_info,
 )
 
 
@@ -86,11 +86,6 @@ def test_parse_movie_info_dual_names_and_non_movies():
 ])
 def test_season_text_is_removed_without_eating_episode_number(name, cleaned):
     assert extract_season_from_text(name)[1] == cleaned
-
-
-def test_word_set_key_is_order_and_repeat_independent():
-    assert get_word_set_key('south park') == get_word_set_key('park south') == 'park south'
-    assert get_word_set_key('the the office') == 'office the'
 
 
 def test_pathological_separator_run_parses_quickly():

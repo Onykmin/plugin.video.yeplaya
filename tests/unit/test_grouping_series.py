@@ -114,6 +114,13 @@ KEEP_APART = [
                  {'stranger things': 3, 'stranger thing': 3}, id='near-names-both-substantial'),
     pytest.param(['C.S.I. New York S01E01.mkv', 'CSI Vegas S01E01.mkv'],
                  {'c s i new york': 1, 'csi vegas': 1}, id='csi-spin-offs'),
+    # a longer title alone is no evidence, even with complementary episodes
+    pytest.param(eps(2, 'South.Park') + eps(2, 'Mestecko.South.Park', season=2),
+                 {'south park': 2, 'mestecko south park': 2}, id='longer-title-own-season'),
+    pytest.param(eps(3, 'Sherlock') + eps(2, 'Sherlock.Holmes', first=4),
+                 {'sherlock': 3, 'sherlock holmes': 2}, id='extra-word'),
+    pytest.param(eps(2, 'Office') + eps(2, 'Office.US', first=3),
+                 {'office': 2, 'office us': 2}, id='country-tag'),
 ]
 
 
@@ -127,20 +134,14 @@ def test_distinct_series_are_not_merged(names, expected):
 # Series that must be merged
 # --------------------------------------------------------------------------
 MERGES = [
-    pytest.param(eps(2, 'South.Park') + eps(2, 'Mestecko.South.Park', season=2),
-                 'south park', {1: [1, 2], 2: [1, 2]}, id='localized-prefix'),
-    pytest.param(eps(3, 'South.Park') + eps(3, 'Mestecko.South.Park', first=4),
-                 'south park', {1: [1, 2, 3, 4, 5, 6]}, id='localized-prefix-both-substantial'),
-    pytest.param(eps(3, 'Sherlock') + eps(2, 'Sherlock.Holmes', first=4),
-                 'sherlock', {1: [1, 2, 3, 4, 5]}, id='long-extra-word'),
-    pytest.param(eps(2, 'Office') + eps(2, 'Office.US', first=3),
-                 'office', {1: [1, 2, 3, 4]}, id='small-groups-substring'),
+    pytest.param(eps(2, 'South.Park', season=2) + eps(2, 'South.Park.Post.Covid', season=2, first=3),
+                 'south park', {2: [1, 2, 3, 4]}, id='later-season-subtitle'),
     pytest.param(eps(3, 'South.Park') + eps(2, 'Park.South', first=4),
                  'south park', {1: [1, 2, 3, 4, 5]}, id='word-order'),
     pytest.param(eps(3, 'Stranger.Things') + ['Stranger.Thing.S01E04.mkv'],
                  'stranger things', {1: [1, 2, 3, 4]}, id='typo-singular'),
-    pytest.param(eps(3, 'Jujutsu.Kaisen') + eps(2, 'Jujuts.Kaisen', first=4),
-                 'jujutsu kaisen', {1: [1, 2, 3, 4, 5]}, id='typo-missing-letter'),
+    pytest.param(eps(3, 'Jujutsu.Kaisen') + eps(1, 'Jujuts.Kaisen', first=4),
+                 'jujutsu kaisen', {1: [1, 2, 3, 4]}, id='typo-missing-letter'),
     pytest.param(['Tučňák S01E01.mkv', 'Penguin S01E02.mkv', 'Penguin - Tučňák S01E03.mkv'],
                  'penguin', {1: [1, 2, 3]}, id='alias-bridge-localized-and-original'),
     pytest.param(['Suits S01E01.mkv', 'Suits S01E02.mkv', 'Kravataci S01E03.mkv',
@@ -165,12 +166,12 @@ def test_merge_is_independent_of_input_order():
 
 
 def test_merged_series_pools_versions_of_the_same_episode_best_first():
-    r = group(['Mestecko.South.Park.S01E01.720p.mkv', 'South.Park.S01E01.1080p.BluRay.mkv',
-               'Mestecko.South.Park.S01E02.mkv'])
+    r = group(['Park.South.S01E01.720p.mkv', 'South.Park.S01E01.1080p.BluRay.mkv',
+               'South.Park.S01E02.mkv'])
     sp = r['series']['south park']
     assert sp['total_episodes'] == 2
     assert [v['name'] for v in sp['seasons'][1][1]] == [
-        'South.Park.S01E01.1080p.BluRay.mkv', 'Mestecko.South.Park.S01E01.720p.mkv']
+        'South.Park.S01E01.1080p.BluRay.mkv', 'Park.South.S01E01.720p.mkv']
 
 
 def test_dual_name_files_join_localized_and_original_series():
@@ -339,11 +340,11 @@ def test_display_vote_counts_survive_several_merges():
 
 
 def test_merged_group_is_named_by_the_majority_of_all_its_files():
-    # "Mestecko South Park" (5 files) merges into "south park" (2 files): the
-    # name most files carry wins, whichever key survived the merge
-    names = eps(2, 'South.Park') + eps(5, 'Mestecko.South.Park', first=3)
+    # "Tučňák" (5 files) merges into "penguin" (2 files and the file naming both):
+    # the name most files carry wins, whichever key survived the merge
+    names = eps(2, 'Penguin') + eps(5, 'Tučňák', first=3) + ['Penguin - Tučňák S01E08.mkv']
     for order in (names, names[::-1]):
-        assert display_names(order) == {'south park': 'Mestecko South Park'}
+        assert display_names(order) == {'penguin': 'Tučňák'}
 
 
 @pytest.mark.parametrize('name,display', [
@@ -475,17 +476,15 @@ def key_sizes(names):
 
 ORDER_SENSITIVE_SERIES = [
     pytest.param(
-        # 'penguin tucnak' is a superset of both short keys: it must go to the same
-        # one whichever comes first (tie on episodes -> lexicographically first key)
+        # two one-word titles written together name neither of them
         eps(2, 'Penguin') + eps(2, 'Tucnak', first=3) + eps(1, 'Penguin.Tucnak', first=5),
-        {'penguin': 3, 'tucnak': 2}, id='substring-target-tie'),
+        {'penguin': 2, 'tucnak': 2, 'penguin tucnak': 1}, id='joined-words-tie'),
     pytest.param(
-        # superset key goes to the larger short group
         eps(1, 'Tucnak') + eps(2, 'Penguin', first=2) + eps(1, 'Penguin.Tucnak', first=5),
-        {'penguin': 3, 'tucnak': 1}, id='substring-target-larger-group'),
+        {'penguin': 2, 'tucnak': 1, 'penguin tucnak': 1}, id='joined-words-larger-group'),
     pytest.param(
         eps(1, 'Things') + eps(1, 'Thing', first=2) + eps(1, 'Thinks', first=3),
-        {'things': 2, 'thinks': 1}, id='similar-tie'),
+        {'things': 1, 'thing': 1, 'thinks': 1}, id='no-dominant-sibling-stays-apart'),
 ]
 
 
@@ -514,20 +513,15 @@ STUB_CASES = [
         {'barbie': 2, 'policajtka barbie': 4, 'barbie mysteries': 4},
         id='stub-with-long-extra-words'),
     pytest.param(
-        # one-episode neighbours are junk, not sibling shows: no stub, the lone
-        # substantial long name still joins the short key as before
-        # (Rebels holds other episodes: the same three episodes under both names
-        # with different files would be two shows, see the collision tests)
         eps(3, 'Star.Wars') + eps(3, 'Star.Wars.Rebels', first=4) + eps(1, 'Star.Wars.Clone.Wars', season=2)
         + eps(1, 'Star.Wars.Episode', season=3),
-        {'star wars': 8},
-        id='junk-neighbours-do-not-make-a-stub'),
+        {'star wars': 3, 'star wars rebels': 3, 'star wars clone wars': 1, 'star wars episode': 1},
+        id='one-episode-neighbours'),
     pytest.param(
-        # the key holding MORE episodes than any long name is the show, not a stub
         eps(6, 'South.Park') + eps(3, 'Mestecko.South.Park', first=7)
         + eps(3, 'South.Park.Zakladna', first=10),
-        {'south park': 12},
-        id='larger-key-still-absorbs-longer-names'),
+        {'south park': 6, 'mestecko south park': 3, 'south park zakladna': 3},
+        id='dominant-key-absorbs-no-longer-name'),
 ]
 
 
@@ -604,17 +598,19 @@ def test_colliding_coordinates_without_a_shared_file_are_two_shows():
     assert got == key_sizes(list(reversed(names))) == {'star wars': 4, 'star wars rebels': 4}
 
 
-def test_one_shared_file_turns_the_collision_into_evidence():
+def test_shared_files_turn_the_collision_into_evidence():
     names = eps(4, 'Star.Wars') + eps(4, 'Star.Wars.Rebels')
-    sizes = [MB * n for n in (1, 2, 3, 4, 1, 6, 7, 8)]      # episode 1 is the same file
+    one = [MB * n for n in (1, 2, 3, 4, 1, 6, 7, 8)]        # one shared file is a coincidence
+    assert key_sizes(names) == sized(names, one) == {'star wars': 4, 'star wars rebels': 4}
+    sizes = [MB * n for n in (1, 2, 3, 4, 1, 2, 7, 8)]      # episodes 1 and 2 are the same files
     got = aliases_and_sizes(names, sizes)
     assert got == aliases_and_sizes(list(reversed(names)), list(reversed(sizes)))
     assert got == {'star wars': (4, ['star wars rebels'])}
 
 
-def test_a_single_sibling_with_other_episodes_still_joins_the_short_key():
+def test_a_single_sibling_with_other_episodes_stays_apart():
     names = eps(2, 'Star.Wars') + eps(4, 'Star.Wars.Rebels', first=3)
-    assert key_sizes(names) == key_sizes(list(reversed(names))) == {'star wars': 6}
+    assert key_sizes(names) == key_sizes(list(reversed(names))) == {'star wars': 2, 'star wars rebels': 4}
 
 
 def test_franchise_pair_with_distinct_episodes_stays_apart_next_to_a_stub():
@@ -633,11 +629,11 @@ def test_dual_key_is_not_held_apart_by_colliding_coordinates():
     assert got == {'penguin': (4, ['penguin 2024|tucnak', 'penguin|tucnak', 'tucnak'])}
 
 
-def test_a_key_spelling_out_two_other_keys_is_not_held_apart_by_collisions():
+def test_a_key_spelling_out_two_other_keys_ties_both_to_it():
     names = eps(4, 'Hra.na.Olihen') + eps(4, 'Squid.Game') + eps(4, 'Hra.na.Olihen.Squid.Game')
     got = aliases_and_sizes(names)
     assert got == aliases_and_sizes(list(reversed(names)))
-    assert got == {'hra na olihen': (4, []), 'squid game': (4, ['hra na olihen squid game'])}
+    assert got == {'hra na olihen': (4, ['hra na olihen squid game', 'squid game'])}
 
 
 @pytest.mark.parametrize('episodes,shared,merged', [
@@ -703,9 +699,9 @@ def test_collisions_only_in_later_seasons_are_a_continuation_not_a_spinoff():
 def test_en_dash_subtitle_does_not_split_the_series():
     names = (['Peaky Blinders \u2013 Gangy z Birminghamu S01E%02d.mkv' % e for e in (1, 2, 3)]
              + eps(3, 'Peaky.Blinders', first=4))
-    # rows stored under the old key (it kept the text after the dash) still resolve
-    assert aliases_and_sizes(names) == {
-        'peaky blinders': (6, ['peaky blinders \u2013 gangy z birminghamu'])}
+    # which old key a row holds depends on whether that install had unidecode: both resolve
+    size, aliases = aliases_and_sizes(names)['peaky blinders']
+    assert size == 6 and 'peaky blinders \u2013 gangy z birminghamu' in aliases
 
 
 def test_tiny_franchise_key_is_not_aliased_onto_a_sibling_by_similarity():
@@ -761,7 +757,7 @@ def test_recorded_split_shows_form_one_group(query, needles):
 def _south_park_files():
     return [{'name': 'South.Park.S01E01.mkv', 'ident': 'a', 'size': '1'},
             {'name': 'South.Park.S01E02.mkv', 'ident': 'b', 'size': '2'},
-            {'name': 'Mestecko.South.Park.S01E03.mkv', 'ident': 'c', 'size': '3'}]
+            {'name': 'Park.South.S01E03.mkv', 'ident': 'c', 'size': '3'}]
 
 
 def test_merged_episode_files_carry_their_final_group_key_as_series_name():
@@ -806,16 +802,16 @@ def test_unmerged_group_has_empty_aliases():
 
 
 @pytest.mark.parametrize('names,expected', [
-    pytest.param(eps(2, 'South.Park') + eps(1, 'Mestecko.South.Park', first=3),
-                 {'south park': ['mestecko south park']}, id='substring'),
+    pytest.param(eps(2, 'South.Park', season=2) + eps(1, 'South.Park.Post.Covid', season=2, first=3),
+                 {'south park': ['south park post covid']}, id='season-subtitle'),
     pytest.param(eps(3, 'South.Park') + eps(2, 'Park.South', first=4),
                  {'south park': ['park south']}, id='word-order'),
     pytest.param(eps(3, 'Stranger.Things') + ['Stranger.Thing.S01E04.mkv'],
                  {'stranger things': ['stranger thing']}, id='typo'),
     pytest.param(['Tučňák S01E01.mkv', 'Penguin S01E02.mkv', 'Penguin - Tučňák S01E03.mkv'],
                  {'penguin': ['penguin|tucnak', 'tucnak']}, id='dual-with-normalized-form'),
-    pytest.param(eps(1, 'Office') + eps(1, 'Office.US', first=2) + eps(1, 'Us.Office', first=3),
-                 {'office': ['office us', 'us office']}, id='survivors-of-two-passes-accumulate'),
+    pytest.param(eps(2, 'South.Park') + eps(1, 'Park.South', first=3) + eps(1, 'Southpark', first=4),
+                 {'south park': ['park south', 'southpark']}, id='two-absorbed-keys'),
 ])
 def test_merged_group_lists_every_pre_merge_key(names, expected):
     for order in (names, names[::-1]):
@@ -823,11 +819,11 @@ def test_merged_group_lists_every_pre_merge_key(names, expected):
 
 
 def test_alias_of_a_merged_group_includes_keys_merged_into_its_losers():
-    # 'park south' merges into 'south park' (word order), which absorbs the
-    # localized key: the chain's earlier loser stays an alias of the final key
-    names = eps(3, 'South.Park') + eps(2, 'Park.South', first=4) + eps(1, 'Mestecko.Park.South', first=6)
+    # word order and season subtitle: both absorbed keys stay aliases of the final key
+    names = (eps(3, 'South.Park', season=2) + eps(2, 'Park.South', first=4, season=2)
+             + eps(1, 'Park.South.Mestecko', first=6, season=2))
     for order in (names, names[::-1]):
-        assert aliases_of(order) == {'south park': ['mestecko park south', 'park south']}
+        assert aliases_of(order) == {'south park': ['park south', 'park south mestecko']}
 
 
 def test_dual_keys_sharing_a_component_do_not_depend_on_input_order():
@@ -836,27 +832,22 @@ def test_dual_keys_sharing_a_component_do_not_depend_on_input_order():
              + eps(1, 'Star Wars', first=5))
     results = {tuple(sorted((k, v['total_episodes']) for k, v in group(list(p))['series'].items()))
                for p in itertools.permutations(names)}
-    # the shared stub joins exactly one dual group (the better-ordered one); the
-    # two dual groups are not merged with each other
-    assert results == {(('odboj|star wars', 3), ('povstalci|star wars', 2))}
+    # a name seen with two unrelated second names is a franchise: it bridges neither
+    assert results == {(('odboj|star wars', 2), ('povstalci|star wars', 2), ('star wars', 1))}
 
 
-def test_merge_result_is_a_fixpoint():
-    from lib.grouping import (merge_substring_series, merge_word_order_series,
-                              merge_dual_canonical_series, merge_similar_series,
-                              merge_same_content_series)
-    r = group(eps(3, 'South.Park') + eps(2, 'Park.South', first=4) + eps(1, 'Mestecko.Park.South', first=6)
+def test_merging_again_changes_nothing():
+    from lib.grouping import merge_series
+    r = group(eps(3, 'South.Park') + eps(2, 'Park.South', first=4) + eps(1, 'Southpark', first=6)
               + ['Tučňák S01E01.mkv', 'Penguin S01E02.mkv', 'Penguin - Tučňák S01E03.mkv'])
     before = {k: v['total_episodes'] for k, v in r['series'].items()}
-    for merge in (merge_substring_series, merge_word_order_series,
-                  merge_dual_canonical_series, merge_similar_series,
-                  merge_same_content_series):
-        r = merge(r)
-    assert {k: v['total_episodes'] for k, v in r['series'].items()} == before
+    for data in r['series'].values():
+        data.setdefault('display_name_candidates', [data['display_name']])
+    assert {k: v['total_episodes'] for k, v in merge_series(r)['series'].items()} == before
 
 
 def test_versions_carry_their_group_aliases_for_state_lookup():
-    r = group(eps(2, 'South.Park') + eps(1, 'Mestecko.South.Park', first=3))
+    r = group(eps(2, 'South.Park') + eps(1, 'Park.South', first=3))
     versions = [v for eps_ in r['series']['south park']['seasons'].values()
                 for vs in eps_.values() for v in vs]
-    assert versions and all(v['series_aliases'] == ['mestecko south park'] for v in versions)
+    assert versions and all(v['series_aliases'] == ['park south'] for v in versions)

@@ -140,10 +140,23 @@ def test_favorite_stored_under_a_merged_away_key_resolves_by_alias():
     a key the live group was merged from resolves to that group."""
     from lib.keys import normalize_series_key
     from lib.series_ui import _resolve_drifted_key
-    live = _live_series(['South.Park.S01E01.mkv', 'South.Park.S01E02.mkv', 'Mestecko.South.Park.S01E03.mkv'])
-    assert list(live) == ['south park'] and live['south park']['aliases'] == ['mestecko south park']
+    live = _live_series(['South.Park.S01E01.mkv', 'South.Park.S01E02.mkv', 'Park.South.S01E03.mkv'])
+    assert list(live) == ['south park'] and live['south park']['aliases'] == ['park south']
     # display name does not help: the stored name differs from the live one
-    assert _resolve_drifted_key(live, 'mestecko south park', 'Totally Else', normalize_series_key) == 'south park'
+    assert _resolve_drifted_key(live, 'park south', 'Totally Else', normalize_series_key) == 'south park'
+
+
+@pytest.mark.parametrize('bucket,stored,found', [
+    ({'star wars': {}, 'rebels|star wars povstalci': {'aliases': ['povstalci|star wars']}},
+     'povstalci|star wars', 'rebels|star wars povstalci'),
+    ({'star wars': {}, 'star wars|povstalci': {}}, 'povstalci|star wars', 'star wars|povstalci'),
+    ({'b': {}, 'x|b': {}}, 'x|b', 'x|b'),
+    ({'dune|2000': {}, 'duna|dune|2000': {'aliases': []}}, 'dune|duna|2000', 'duna|dune|2000'),
+], ids=['alias', 'other-order', 'exact', 'movie-other-order'])
+def test_a_stored_dual_key_prefers_its_own_group_to_a_plain_namesake(bucket, stored, found):
+    from lib.keys import normalize_series_key
+    from lib.series_ui import _resolve_drifted_key
+    assert _resolve_drifted_key(bucket, stored, '', normalize_series_key) == found
 
 
 def test_alias_resolution_covers_movies_and_other_years():
@@ -361,7 +374,7 @@ def _render(monkeypatch, state, func, params, grouped):
     items = []
     monkeypatch.setattr(series_ui, 'revalidate', lambda: 'token')
     # series_ui binds lib.state names at import; follow the per-test state module
-    for name in ('resolve_state_key', 'build_mv_state_key', 'get_states', 'state_key_for'):
+    for name in ('resolve_state_key', 'build_mv_state_key', 'state_key_for'):
         monkeypatch.setattr(series_ui, name, getattr(state, name))
     monkeypatch.setattr(series_ui, 'get_or_fetch_grouped', lambda *a, **k: ('ck', grouped))
     monkeypatch.setattr(xbmcplugin, 'addDirectoryItem',
@@ -375,15 +388,56 @@ def test_browse_season_multi_version_row_reads_a_row_stored_under_an_alias(state
     from lib.grouping import group_by_series
     files = [{'name': n, 'ident': 'id%d' % i, 'size': str(1000 + i)} for i, n in enumerate(
         ['South.Park.S01E01.1080p.mkv', 'South.Park.S01E01.720p.mkv', 'South.Park.S01E02.mkv',
-         'Mestecko.South.Park.S01E03.mkv'])]
+         'Park.South.S01E03.mkv'])]
     grouped = group_by_series(files)
     assert list(grouped['series']) == ['south park']
-    state_harness.mark_watched('ep:mestecko south park|S01E01')   # old survivor key of another order
+    state_harness.mark_watched('ep:park south|S01E01')   # old survivor key of another order
     items = _render(monkeypatch, state_harness, series_ui.browse_season,
                     {'series': 'south park', 'season': '1', 'what': 'south park'}, grouped)
     watched = [url for url, li in items if li._info.get('playcount') == 1]
     assert len(watched) == 1 and 'action=select_version' in watched[0] and 'episode=1' in watched[0]
     assert state_harness.get_state('ep:south park|S01E01') is None   # read-only
+
+
+def test_season_row_of_a_formerly_ungrouped_file_resolves_and_can_be_cleared(state_harness, monkeypatch):
+    from lib import series_ui
+    from lib.grouping import group_by_series
+    files = [{'name': n, 'ident': 'id%d' % i, 'size': str(1000 + i)} for i, n in enumerate(
+        ['South.Park.S01E01.1080p.mkv', 'South.Park.S01E01.720p.mkv'])]
+    query = {'series': 'south park', 'season': '1', 'what': 'south park'}
+    state_harness.mark_watched('file:id1')
+    watched = _watched_urls(_render(monkeypatch, state_harness, series_ui.browse_season, query,
+                                    group_by_series(files)))
+    assert len(watched) == 1 and 'action=select_version' in watched[0]
+    state_harness.mark_unwatched('file:id1')   # the key the row's context menu acts on
+    assert _watched_urls(_render(monkeypatch, state_harness, series_ui.browse_season, query,
+                                 group_by_series(files))) == []
+
+
+def test_search_movie_row_of_a_formerly_ungrouped_file_is_watched(state_harness, monkeypatch):
+    import xbmcplugin
+    from lib import search_ui
+    from lib.grouping import group_by_series
+    files = [{'name': n, 'ident': 'id%d' % i, 'size': str(1000 + i)} for i, n in enumerate(
+        ['Heat.1995.1080p.mkv', 'Heat.1995.720p.mkv'])]
+    items = []
+    for name in ('resolve_state_key', 'build_mv_state_key', 'get_states'):
+        monkeypatch.setattr(search_ui, name, getattr(state_harness, name))
+    monkeypatch.setattr(xbmcplugin, 'addDirectoryItem',
+                        lambda handle, url, li, *a, **k: items.append((url, li)), raising=False)
+    state_harness.mark_watched('file:id1')
+    search_ui.display_series_list(group_by_series(files), 'heat', '', '', 25)
+    watched = _watched_urls(items)
+    assert len(watched) == 1 and 'action=select_movie_version' in watched[0]
+
+
+def test_search_movie_row_reads_the_file_row_of_a_version(state_harness):
+    state_harness.mark_watched('file:id1')
+    assert state_harness.resolve_state_key({'canonical_key': 'heat|1995', 'idents': ['id0', 'id1']}) \
+        == 'file:id1'
+    state_harness.record_playback('mv:heat|1995', 100, 1000)   # a row under the current key wins
+    assert state_harness.resolve_state_key({'canonical_key': 'heat|1995', 'idents': ['id1']}) \
+        == 'mv:heat|1995'
 
 
 def _gapped_marker_grouping():
@@ -420,15 +474,20 @@ def test_browse_season_current_episode_row_wins_over_the_old_movie_row(state_har
     assert _watched_urls(items) == []
 
 
-def test_other_files_movie_row_reads_a_row_stored_under_an_alias(state_harness, monkeypatch):
-    from lib import series_ui
+def test_search_movie_row_reads_a_row_stored_under_an_alias(state_harness, monkeypatch):
+    from lib import search_ui
     from lib.grouping import group_by_series
     files = [{'name': n, 'ident': 'id%d' % i, 'size': str(1000 + i)} for i, n in enumerate(
         ['Avatar.Extended.2009.mkv', 'Avatar.2009.mkv', 'Heat.1995.mkv'])]
     grouped = group_by_series(files)
     assert sorted(grouped['movies']) == ['avatar|2009', 'heat|1995']
     state_harness.mark_watched('mv:avatar extended|2009')
-    items = _render(monkeypatch, state_harness, series_ui.browse_other, {'what': 'x'}, grouped)
+    items = []
+    for name in ('resolve_state_key', 'build_mv_state_key', 'get_states'):
+        monkeypatch.setattr(search_ui, name, getattr(state_harness, name))
+    monkeypatch.setattr(search_ui.xbmcplugin, 'addDirectoryItem',
+                        lambda handle, url, li, *a, **k: items.append((url, li)))
+    search_ui.display_series_list(grouped, 'x', '', '', 25)
     watched = [url for url, li in items if li._info.get('playcount') == 1]
     assert len(watched) == 1 and 'movie_key=avatar%7C2009' in watched[0]
 
