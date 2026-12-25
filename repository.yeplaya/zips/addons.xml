@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <addons>
-    <addon id="plugin.video.yeplaya" name="Ye-Playa" version="1.7.0" provider-name="onykmin">
+    <addon id="plugin.video.yeplaya" name="Ye-Playa" version="1.8.0" provider-name="onykmin">
         <requires>
             <import addon="xbmc.python" version="3.0.0" />
             <import addon="script.module.requests" version="2.18.4" />
@@ -21,6 +21,13 @@
                 <icon>resources/icon.png</icon>
             </assets>
             <news>
+[B]1.8.0[/B]
+- new: grouping rewritten - far more movie versions are joined under one title, and fewer files are left ungrouped
+- new: titles with a different sequel number, country or year stay apart (Rocky / Rocky V, The Office US / UK)
+- fix: a long pause no longer loses the resume point, and a finished video no longer keeps an old one
+- fix: failed or cut-short downloads are no longer saved as finished files; downloads with the same name no longer mix
+- fix: a damaged favorites or history file no longer crashes the addon (a .bak copy is kept)
+- fix: an empty custom label format or a bad file size no longer breaks listings
 [B]1.7.0[/B]
 - new: random movie opens faster and shows a progress window with elapsed seconds and Cancel while the movie list loads
 - new: "Most recent on Webshare" and "Biggest on Webshare" are removed from the search menu
