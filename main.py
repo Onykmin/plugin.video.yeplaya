@@ -9,6 +9,7 @@ import traceback
 from urllib.parse import parse_qsl
 
 import xbmc
+import xbmcaddon
 import xbmcgui
 import xbmcplugin
 
@@ -33,7 +34,10 @@ if __name__ == '__main__':
         # Last resort: each step is guarded, the failure path must never raise.
         try:
             xbmcgui.Dialog().notification(
-                'yeplaya', str(e), xbmcgui.NOTIFICATION_ERROR)
+                'Ye-Playa',
+                '{} ({})'.format(xbmcaddon.Addon().getLocalizedString(30117),
+                                 type(e).__name__),
+                xbmcgui.NOTIFICATION_ERROR)
         except Exception:
             pass
         try:

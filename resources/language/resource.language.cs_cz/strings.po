@@ -153,6 +153,42 @@ msgctxt "#30108"
 msgid "No results found."
 msgstr "Nebyly nalezeny žádné výsledky."
 
+msgctxt "#30109"
+msgid "Webshare did not respond in time, try again later"
+msgstr "Webshare neodpověděl včas, zkuste to později"
+
+msgctxt "#30110"
+msgid "Webshare server error"
+msgstr "Chyba serveru Webshare"
+
+msgctxt "#30111"
+msgid "Webshare sent an unreadable response, try again later"
+msgstr "Webshare poslal nečitelnou odpověď, zkuste to později"
+
+msgctxt "#30112"
+msgid "Webshare rejected the request"
+msgstr "Webshare požadavek odmítl"
+
+msgctxt "#30113"
+msgid "Invalid or incomplete link, open the item again from search"
+msgstr "Neplatný nebo neúplný odkaz, otevřete položku znovu z vyhledávání"
+
+msgctxt "#30114"
+msgid "Download interrupted, start it again"
+msgstr "Stahování přerušeno, spusťte ho znovu"
+
+msgctxt "#30115"
+msgid "Not enough disk space"
+msgstr "Nedostatek místa na disku"
+
+msgctxt "#30116"
+msgid "Cannot write to the folder"
+msgstr "Do složky nelze zapisovat"
+
+msgctxt "#30117"
+msgid "Unexpected error, see the Kodi log"
+msgstr "Neočekávaná chyba, podrobnosti jsou v logu Kodi"
+
 msgctxt "#30201"
 msgid "Search"
 msgstr "Vyhledávání"
@@ -210,8 +246,8 @@ msgid "Downloading completed - "
 msgstr "Stahování dokončeno - "
 
 msgctxt "#30304"
-msgid "Unknown error - "
-msgstr "Neznámá chyba - "
+msgid "Download failed"
+msgstr "Stahování selhalo"
 
 msgctxt "#30305"
 msgid "Network error - please check connection"
@@ -226,12 +262,8 @@ msgid "File info unavailable"
 msgstr "Informace o souboru nejsou dostupné"
 
 msgctxt "#30308"
-msgid "Could not get stream link"
-msgstr "Nepodařilo se získat odkaz na stream"
-
-msgctxt "#30309"
-msgid "Failed to get database download link"
-msgstr "Nepodařilo se získat odkaz na stažení databáze"
+msgid "Could not get the file link"
+msgstr "Nepodařilo se získat odkaz na soubor"
 
 msgctxt "#30310"
 msgid "Failed to download database"

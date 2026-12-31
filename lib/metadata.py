@@ -61,7 +61,7 @@ def enrich_file_metadata(file_dict, ident, token):
         return False
 
     try:
-        info_xml = getinfo(ident, token)
+        info_xml = getinfo(ident, token, quiet=True)
         if not info_xml:
             return False
 

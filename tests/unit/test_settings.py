@@ -103,6 +103,11 @@ def test_random_episode_next_strings_exist_in_every_language(lang):
     assert missing == []
 
 
+def test_every_language_has_the_same_strings():
+    en, cs, sk = (_po_ids(lang) for lang in LANGUAGES)
+    assert en == cs == sk
+
+
 PLAYBACK_PY = os.path.join(os.path.dirname(__file__), '..', '..', 'lib', 'playback.py')
 
 

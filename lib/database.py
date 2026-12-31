@@ -14,7 +14,7 @@ import requests
 import xbmc
 import xbmcgui
 import xbmcplugin
-from lib.api import getlink, revalidate, get_addon, get_session
+from lib.api import getlink, revalidate, get_addon, get_session, transfer_error_text
 from lib.utils import popinfo, get_handle, get_url, tolistitem, set_video_info
 from lib.playback import toqueue
 from lib.logging import log_warning
@@ -79,21 +79,23 @@ def db(params):
 
     dbdir = os.path.join(_profile,'db')
     if not os.path.exists(dbdir):
-        link = getlink(BACKUP_DB,token)
+        link = getlink(BACKUP_DB,token) if token else None
         if link is None:
-            popinfo(_addon.getLocalizedString(30309), icon=xbmcgui.NOTIFICATION_ERROR)
             xbmcplugin.endOfDirectory(_handle, succeeded=False)
             return
         dbfile = os.path.join(_profile,'db.zip')
+        started = False
         try:
             with io.open(dbfile, 'wb') as bf:
                 response = _session.get(link, stream=True, timeout=60)
                 response.raise_for_status()
+                started = True
                 for chunk in response.iter_content(chunk_size=4096):
                     bf.write(chunk)
         except (IOError, OSError, requests.exceptions.RequestException) as e:
             xbmc.log("yeplaya: Failed to download database: " + str(e), xbmc.LOGERROR)
-            popinfo(_addon.getLocalizedString(30310), icon=xbmcgui.NOTIFICATION_ERROR)
+            popinfo(_addon.getLocalizedString(30310) + ' - ' + transfer_error_text(e, started),
+                    icon=xbmcgui.NOTIFICATION_ERROR, time=5000)
             if os.path.exists(dbfile):
                 os.unlink(dbfile)
             xbmcplugin.endOfDirectory(_handle, succeeded=False)

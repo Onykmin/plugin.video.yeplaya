@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """lib.search_ui.dosearch: every exit closes the directory, with the right toast.
 
-  1. response is None          -> 30107, endOfDirectory
+  1. response is None          -> API error toast, endOfDirectory
   2. empty files at offset 0   -> 30108, endOfDirectory
-  3. is_ok(xml) False          -> 30107, endOfDirectory
+  3. is_ok(xml) False          -> 30112, endOfDirectory
   4. flat render               -> no toast, endOfDirectory
   5. series render             -> display_series_list owns endOfDirectory
 """
@@ -15,6 +15,7 @@ import unittest.mock as mock
 import tests.conftest  # noqa: F401 — installs Kodi mocks
 
 import lib.search_ui as search_ui
+import lib.utils as utils
 
 
 def _make_response(xml_bytes):
@@ -45,10 +46,13 @@ class DosearchTestBase(unittest.TestCase):
         self._saved_display_series_list = search_ui.display_series_list
         self._saved_fetch_and_group_series = search_ui.fetch_and_group_series
         self._saved_popinfo = search_ui.popinfo
+        self._saved_utils_popinfo = utils.popinfo
         self._saved_get_addon_setting = search_ui._addon.getSetting
 
         self.popinfo_calls = []
-        search_ui.popinfo = lambda message, **kw: self.popinfo_calls.append(message)
+        # notify_api_error looks popinfo up in lib.utils at call time.
+        search_ui.popinfo = utils.popinfo = (
+            lambda message, **kw: self.popinfo_calls.append(message))
 
         xbmcplugin_mod = search_ui.xbmcplugin
         self._saved_end_of_directory = xbmcplugin_mod.endOfDirectory
@@ -69,6 +73,7 @@ class DosearchTestBase(unittest.TestCase):
         search_ui.display_series_list = self._saved_display_series_list
         search_ui.fetch_and_group_series = self._saved_fetch_and_group_series
         search_ui.popinfo = self._saved_popinfo
+        utils.popinfo = self._saved_utils_popinfo
         search_ui._addon.getSetting = self._saved_get_addon_setting
         search_ui.xbmcplugin.endOfDirectory = self._saved_end_of_directory
         search_ui.xbmcplugin.addDirectoryItem = self._saved_add_directory_item
@@ -99,7 +104,7 @@ class TestExitsWithoutListing(DosearchTestBase):
     def test_not_ok_xml(self):
         search_ui.api = lambda *a, **k: _make_response(_NOT_OK_XML)
         self._search()
-        self._toasts(30107)
+        self._toasts(30112)
         self.assertEqual(len(self.end_of_directory_calls), 1)
 
 

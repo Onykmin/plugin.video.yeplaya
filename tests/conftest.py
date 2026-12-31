@@ -194,6 +194,10 @@ def _restore_canonical_kodi_mocks():
         # module identity for tests that patch by dotted path).
         _mock_addon._settings = {}
         _CANONICAL_KODI['xbmcaddon'].Addon = MagicMock(return_value=_mock_addon)
+    # The recorded API error is per plugin call; don't leak it between tests.
+    api = sys.modules.get('lib.api')
+    if api is not None:
+        api._last_error = api._last_notified = None
     yield
 
 

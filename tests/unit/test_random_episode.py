@@ -7,6 +7,7 @@ Covers the infinite-loop backstop (stale/empty version lists at dialog time).
 """
 import os
 import sys
+import pytest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
@@ -87,7 +88,8 @@ def _run_dialog(grouped, params, rand_script=None, selections=None, extra_patche
     if extra_patches:
         patches.extend(extra_patches)
 
-    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7]:
+    with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], \
+            patch('lib.utils.popinfo', series_ui.popinfo):  # used by lib.api's notify_*
         series_ui.show_random_episode_dialog(params)
         # Playback now goes through _play_via_handoff (a PlayMedia
         # handoff to ?action=play), NOT resolve_and_play — the picker
@@ -394,25 +396,25 @@ def test_cancel_resolves_false():
 # 14-16: Early-exit guards
 # ---------------------------------------------------------------------------
 
-def test_malformed_season_param_shows_generic_error():
+def test_malformed_season_param_shows_bad_link_error():
     params = {'series': 'show', 'season': 'abc', 'what': 'q'}
     rand, dialog, resolve_mock, popinfo_mock, resolved_mock = _run_dialog(
         {}, params, rand_script=[], selections=[])
 
     popinfo_mock.assert_called_once()
-    assert popinfo_mock.call_args[0][0] == 'String_30107'
+    assert popinfo_mock.call_args[0][0] == 'String_30113'
     resolved_mock.assert_called_once()
     assert resolved_mock.call_args[0][1] is False
     assert dialog.shown == []
 
 
-def test_missing_series_param_shows_generic_error():
+def test_missing_series_param_shows_bad_link_error():
     params = {'what': 'q'}
     rand, dialog, resolve_mock, popinfo_mock, resolved_mock = _run_dialog(
         {}, params, rand_script=[], selections=[])
 
     popinfo_mock.assert_called_once()
-    assert popinfo_mock.call_args[0][0] == 'String_30107'
+    assert popinfo_mock.call_args[0][0] == 'String_30113'
     resolved_mock.assert_called_once()
     assert resolved_mock.call_args[0][1] is False
     assert dialog.shown == []
@@ -1285,3 +1287,15 @@ def test_playback_hands_off_to_per_episode_play_url_not_picker_url():
     assert 'season=1' in cmd, cmd
     assert 'episode=1' in cmd, cmd
 
+
+@pytest.mark.parametrize('error, text', [
+    (None, 'String_30431'),           # lookup worked: really not there
+    ((30305, ''), 'String_30305'),    # lookup failed: don't claim "not found"
+])
+def test_failed_lookup_is_not_reported_as_series_not_found(error, text):
+    with patch('lib.api._last_error', error):
+        _, _, _, popinfo_mock, resolved_mock = _run_dialog(
+            None, {'series': 'show', 'what': 'q'})
+    popinfo_mock.assert_called_once()
+    assert popinfo_mock.call_args[0][0] == text
+    resolved_mock.assert_called_once()

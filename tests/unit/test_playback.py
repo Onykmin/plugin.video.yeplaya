@@ -81,11 +81,11 @@ class TestPlayEntry:
                                               state_key='ep:show|S01E02')
         seams.set_resolved.assert_not_called()
 
-    def test_no_token_notifies_and_fails_resolve(self, seams, monkeypatch):
+    def test_no_token_fails_resolve_without_a_second_toast(self, seams, monkeypatch):
         monkeypatch.setattr(playback, 'revalidate', lambda: None)
         playback.play({'ident': 'abc', 'name': 'f.mkv'})
         seams.resolve.assert_not_called()
-        seams.popinfo.assert_called_once()
+        seams.popinfo.assert_not_called()  # revalidate already said why
         assert seams.set_resolved.call_args[0][1] is False
 
     def test_missing_ident_fails_resolve_without_playing(self, seams):
@@ -158,3 +158,20 @@ class TestDownloadIntegrity:
     def test_unsatisfiable_range_restarts_from_zero(self, dl):
         dl('a', (200, b'0123', 8))
         assert dl('a', (416, b'', 0), (200, b'fresh', 5)) == {'Film.mkv': b'fresh'}
+
+    @pytest.mark.parametrize('reply, reason', [
+        ((404, b'', 0), '30110'),        # server refused
+        ((200, b'0123', 8), '30114'),    # stream ended early
+    ])
+    def test_failure_toast_names_the_reason_and_file(self, dl, reply, reason):
+        dl('a', reply)
+        text = playback.popinfo.call_args.args[0]
+        assert reason in text and text.endswith(' - Film.mkv')
+
+    def test_failed_remote_write_is_reported_not_completed(self, dl, monkeypatch):
+        from unittest.mock import MagicMock
+        monkeypatch.setattr(playback.os.path, 'exists', lambda p: False)  # non-local folder
+        monkeypatch.setattr(playback.xbmcvfs, 'File',
+                            lambda *a: MagicMock(write=lambda data: False))
+        dl('a', (200, b'ok', 2))
+        assert '30116' in playback.popinfo.call_args.args[0]

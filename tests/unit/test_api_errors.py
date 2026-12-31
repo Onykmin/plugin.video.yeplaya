@@ -4,6 +4,7 @@
 The Webshare HTTP layer is replaced by a scripted fake session; everything
 above it (api, revalidate, login, getlink, getinfo) is real code.
 """
+import errno
 import importlib
 
 import pytest
@@ -200,11 +201,77 @@ def test_getlink_rejects_bad_ident_without_network(env):
     assert session.calls == []
 
 
-@pytest.mark.parametrize('reply', [ERR, requests.exceptions.Timeout()])
-def test_getlink_failure_notifies_user(env, reply):
+def http_error(status):
+    response = requests.Response()
+    response.status_code = status
+    return requests.exceptions.HTTPError(response=response)
+
+
+@pytest.mark.parametrize('reply, notice', [
+    (ERR, 'String_30308'),
+    (FakeResponse('<response><status>FATAL</status><code>FILE_LINK_FATAL_1</code>'
+                  '<message>File not found.</message></response>'),
+     'String_30308 (FILE_LINK_FATAL_1)'),
+    (requests.exceptions.Timeout(), 'String_30109'),
+    (requests.exceptions.ConnectionError('down'), 'String_30305'),
+    (http_error(503), 'String_30110 (503)'),
+    (FakeResponse('<html>captive portal'), 'String_30111'),
+])
+def test_getlink_failure_tells_the_cause(env, reply, notice):
     env.use({'file_link': reply})
     assert env.api.getlink('abc123', 'tok') is None
-    assert env.notices == ['String_30107']
+    assert env.notices == [notice]
+
+
+@pytest.mark.parametrize('fn', ['getlink', 'getinfo'])
+def test_bad_ident_notifies(env, fn):
+    env.use({})
+    assert getattr(env.api, fn)('../x', 'tok') is None
+    assert env.notices == ['String_30113']
+
+
+@pytest.mark.parametrize('down', ['user_data', 'salt', 'login'])
+@pytest.mark.parametrize('reply, notice', [
+    (requests.exceptions.ConnectionError('down'), 'String_30305'),
+    (FakeResponse('<html>captive portal'), 'String_30111'),
+])
+def test_unreachable_server_is_not_reported_as_bad_login(env, down, reply, notice):
+    env.addon.setSetting('wsuser', 'bob')
+    env.addon.setSetting('wspass', 'secret')
+    if down == 'user_data':
+        env.addon.setSetting('token', 'good')
+    env.use(dict({'salt': ok(salt='abc123')}, **{down: reply}))
+    assert env.api.revalidate() is None
+    assert env.notices == [notice]
+    if down == 'user_data':
+        assert env.addon.getSetting('token') == 'good'
+
+
+def test_token_rejected_after_every_login_notifies(env):
+    env.addon.setSetting('wsuser', 'bob')
+    env.addon.setSetting('wspass', 'secret')
+    env.use({'salt': ok(salt='abc123'), 'login': ok(token='T'), 'user_data': ERR})
+    assert env.api.revalidate() is None
+    assert env.notices == ['String_30112']
+
+
+def test_one_outage_toasts_once_until_a_call_succeeds(env):
+    down = requests.exceptions.ConnectionError('down')
+    env.use({'file_link': [down, down, ok(link='u'), down]})
+    for _ in range(4):
+        env.api.getlink('abc123', 'tok')
+    assert env.notices == ['String_30305', 'String_30305']
+
+
+@pytest.mark.parametrize('exc, started, text', [
+    (OSError(errno.ENOSPC, 'full'), True, 'String_30115'),
+    (PermissionError(errno.EACCES, 'denied'), False, 'String_30116'),
+    (OSError('other'), True, 'String_30304'),
+    (requests.exceptions.ConnectionError(), False, 'String_30305'),
+    (requests.exceptions.ConnectionError(), True, 'String_30114'),
+])
+def test_transfer_error_text(env, exc, started, text):
+    assert env.api.transfer_error_text(exc, started) == text
 
 
 def test_getinfo_retries_as_maybe_removed_when_first_lookup_fails(env):
@@ -218,4 +285,11 @@ def test_getinfo_retries_as_maybe_removed_when_first_lookup_fails(env):
 def test_getinfo_gives_up_when_both_lookups_fail(env):
     env.use({'file_info': ERR})
     assert env.api.getinfo('abc123', 'tok') is None
-    assert env.notices == ['String_30107']
+    assert env.notices == ['String_30307']
+
+
+def test_quiet_getinfo_shows_no_toast(env):
+    env.use({'file_info': ERR})
+    assert env.api.getinfo('abc123', 'tok', quiet=True) is None
+    assert env.api.getinfo('../x', 'tok', quiet=True) is None
+    assert env.notices == []

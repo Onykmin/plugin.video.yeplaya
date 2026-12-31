@@ -7,6 +7,7 @@
 
 import os
 import io
+import errno
 import re
 from urllib.parse import urlencode
 
@@ -15,7 +16,7 @@ import xbmcvfs
 import requests
 import xbmcgui
 import xbmcplugin
-from lib.api import revalidate, getlink, api, parse_xml, is_ok, get_session, get_addon, validate_ident, getinfo
+from lib.api import revalidate, getlink, api, parse_xml, is_ok, get_session, get_addon, validate_ident, getinfo, notify_api_error, notify_bad_link, transfer_error_text
 from lib.utils import popinfo, todict, get_handle, get_url, tolistitem
 
 try:
@@ -71,7 +72,6 @@ def resolve_and_play(ident, name, token, state_key=None, on_ended=None):
                 xbmc.log("yeplaya: on_ended hook failed: " + str(e), xbmc.LOGERROR)
         return True
     else:
-        popinfo(_addon.getLocalizedString(30308), icon=xbmcgui.NOTIFICATION_ERROR)
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return False
 
@@ -96,11 +96,11 @@ def play(params):
     try:
         token = revalidate()
         if token is None:
-            popinfo(_addon.getLocalizedString(30102), icon=xbmcgui.NOTIFICATION_ERROR)
             xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
             return
         if 'ident' not in params:
             xbmc.log("yeplaya: Missing ident in play", xbmc.LOGERROR)
+            notify_bad_link()
             xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
             return
         state_key = _build_state_key(params)
@@ -203,10 +203,10 @@ def _acquire_cross_process_lock(ident):
 def download(params):
     token = revalidate()
     if token is None:
-        popinfo(_addon.getLocalizedString(30102), icon=xbmcgui.NOTIFICATION_ERROR)
         return
     if 'ident' not in params:
         xbmc.log("yeplaya: Missing ident in download", xbmc.LOGERROR)
+        notify_bad_link()
         return
 
     ident = params['ident']
@@ -244,14 +244,13 @@ def _do_download(params, token):
     name = None
     filepath = None
     bf = None
+    started = False  # data flowing: a network error is now an interruption
     try:
         link = getlink(params['ident'],token,'file_download')
         if link is None:
-            popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING, sound=True)
             return
         info = getinfo(params['ident'],token)
         if info is None:
-            popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING, sound=True)
             return
         name_elem = info.find('name')
         if name_elem is None or name_elem.text is None:
@@ -311,9 +310,12 @@ def _do_download(params, token):
             bf = xbmcvfs.File(join(where, name), 'w')
 
         lastpop = 0
+        started = True
         for data in response.iter_content(chunk_size=4096):
             dl += len(data)
-            bf.write(data)
+            # xbmcvfs reports a failed write by returning False, not raising.
+            if bf.write(data) is False:
+                raise OSError(errno.EIO, 'write failed')
             if notify:
                 if total is not None:
                     done = int(dl / pct)
@@ -330,7 +332,8 @@ def _do_download(params, token):
 
         # A dropped connection can end the stream early without raising.
         if total is not None and dl < total:
-            raise IOError('incomplete download: {} of {} bytes'.format(dl, total))
+            raise requests.exceptions.ConnectionError(
+                'incomplete download: {} of {} bytes'.format(dl, total))
 
         if local:
             # Re-check: a same-named download may have finished meanwhile.
@@ -341,8 +344,9 @@ def _do_download(params, token):
         popinfo(_addon.getLocalizedString(30303) + name, sound=True)
     except (IOError, OSError, requests.exceptions.RequestException) as e:
         xbmc.log("yeplaya: Download failed: " + str(e), xbmc.LOGERROR)
-        err_name = name if name else 'file'
-        popinfo(_addon.getLocalizedString(30304) + err_name, icon=xbmcgui.NOTIFICATION_ERROR, sound=True)
+        reason = transfer_error_text(e, started)
+        popinfo(reason + ' - ' + name if name else reason,
+                icon=xbmcgui.NOTIFICATION_ERROR, time=5000, sound=True)
     finally:
         if bf is not None:
             try:
@@ -356,13 +360,12 @@ def queue(params):
     xbmcplugin.setContent(_handle, 'files')
     token = revalidate()
     if token is None:
-        popinfo(_addon.getLocalizedString(30102), icon=xbmcgui.NOTIFICATION_ERROR)
         xbmcplugin.endOfDirectory(_handle, succeeded=False)
         return
 
     response = api('queue',{'wst':token})
     if response is None:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_api_error()
     else:
         xml = parse_xml(response.content)
         if is_ok(xml):
@@ -373,23 +376,24 @@ def queue(params):
                 listitem = tolistitem(item,commands)
                 xbmcplugin.addDirectoryItem(_handle, get_url(action='play',ident=item['ident'],name=item['name']), listitem, False)
         else:
-            popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+            notify_api_error()
     xbmcplugin.endOfDirectory(_handle)
 
 
 def toqueue(ident,token):
     if not validate_ident(ident):
         xbmc.log("yeplaya: Invalid ident in toqueue", xbmc.LOGERROR)
+        notify_bad_link()
         return
     response = api('queue_file',{'ident':ident,'wst':token})
     if response is None:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_api_error()
         return
     xml = parse_xml(response.content)
     if is_ok(xml):
         popinfo(_addon.getLocalizedString(30105))
     else:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_api_error()
 
 
 def dequeue(ident):
@@ -400,18 +404,18 @@ def dequeue(ident):
     """
     if not validate_ident(ident):
         xbmc.log("yeplaya: Invalid ident in dequeue", xbmc.LOGERROR)
+        notify_bad_link()
         return
     token = revalidate()
     if token is None:
-        popinfo(_addon.getLocalizedString(30102), icon=xbmcgui.NOTIFICATION_ERROR)
         return
     response = api('dequeue_file', {'ident': ident, 'wst': token})
     if response is None:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_api_error()
         return
     xml = parse_xml(response.content)
     if is_ok(xml):
         popinfo(_addon.getLocalizedString(30106))
     else:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_api_error()
 

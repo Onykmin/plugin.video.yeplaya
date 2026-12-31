@@ -11,7 +11,7 @@ import xbmc
 import xbmcgui
 import xbmcplugin
 
-from lib.api import revalidate
+from lib.api import revalidate, api_failed, notify_api_error, notify_bad_link
 from lib.utils import get_url, popinfo, tolistitem, get_handle, get_addon, set_webshare_id, apply_playback_state
 from lib.state import state_key_for, build_mv_state_key, resolve_state_key
 from lib.keys import normalize_series_key, normalize_movie_key, identity_set
@@ -25,6 +25,21 @@ from lib.ui import _build_version_metadata
 
 _handle = get_handle()
 _addon = get_addon()
+
+
+def _notify_missing(token, string_id, dialog=False):
+    """Tell the user a title was not found, unless the lookup itself failed.
+
+    Call right after get_or_fetch_grouped, before any other API call.
+    """
+    if not token:
+        return  # nothing was fetched and revalidate() already said why
+    if api_failed():
+        notify_api_error()
+    elif dialog:
+        xbmcgui.Dialog().ok(_addon.getLocalizedString(30407), _addon.getLocalizedString(string_id))
+    else:
+        popinfo(_addon.getLocalizedString(string_id), icon=xbmcgui.NOTIFICATION_WARNING)
 
 
 def _resolve_drifted_key(bucket, stored_key, fav_display_name, normalize):
@@ -93,7 +108,7 @@ def browse_series(params):
     """Display seasons for selected series."""
     series_name = params.get('series')
     if not series_name:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_bad_link()
         xbmcplugin.endOfDirectory(_handle)
         return
     xbmcplugin.setPluginCategory(_handle, series_name)
@@ -109,7 +124,7 @@ def browse_series(params):
             params.get('fav_display_name'), normalize_series_key)
 
     if not grouped or series_name not in grouped.get('series', {}):
-        popinfo(_addon.getLocalizedString(30431), icon=xbmcgui.NOTIFICATION_WARNING)
+        _notify_missing(token, 30431)
         xbmcplugin.endOfDirectory(_handle)
         return
 
@@ -146,7 +161,7 @@ def browse_season(params):
     try:
         season_num = int(params['season'])
     except (ValueError, TypeError, KeyError):
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_bad_link()
         xbmcplugin.endOfDirectory(_handle)
         return
     category = params.get('category', '')
@@ -228,6 +243,8 @@ def browse_season(params):
                                  sort=sort_val)
 
                     xbmcplugin.addDirectoryItem(_handle, url, listitem, False)
+    else:
+        _notify_missing(token, 30431)
 
     xbmcplugin.endOfDirectory(_handle)
 
@@ -300,7 +317,7 @@ def select_version(params):
         season_num = int(params['season'])
         episode_num = int(params['episode'])
     except (ValueError, TypeError, KeyError):
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_bad_link()
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
     log_debug('Looking for: {} S{}E{}'.format(series_name, season_num, episode_num))
@@ -317,7 +334,7 @@ def select_version(params):
                 versions = episodes_dict[episode_num]
 
     if not versions:
-        xbmcgui.Dialog().ok(_addon.getLocalizedString(30407), _addon.getLocalizedString(30408))
+        _notify_missing(token, 30408, dialog=True)
         # IsPlayable row: every error path must resolve as failed.
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
@@ -349,7 +366,7 @@ def select_movie_version(params):
     token = revalidate()
     movie_key = params.get('movie_key')
     if not movie_key:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_bad_link()
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
 
@@ -362,7 +379,7 @@ def select_movie_version(params):
             params.get('fav_display_name'), normalize_movie_key)
 
     if not grouped or movie_key not in grouped.get('movies', {}):
-        xbmcgui.Dialog().ok(_addon.getLocalizedString(30407), _addon.getLocalizedString(30409))
+        _notify_missing(token, 30409, dialog=True)
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
 
@@ -505,21 +522,21 @@ def show_random_episode_dialog(params):
 
     series_name = params.get('series')
     if not series_name:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_bad_link()
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
 
     try:
         season_num = int(params['season']) if 'season' in params else None
     except (ValueError, TypeError):
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_bad_link()
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
 
     _, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
 
     if not grouped or series_name not in grouped.get('series', {}):
-        popinfo(_addon.getLocalizedString(30431), icon=xbmcgui.NOTIFICATION_WARNING)
+        _notify_missing(token, 30431)
         xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
         return
 
@@ -652,11 +669,10 @@ def _continue_random_episode(params):
 
     token = revalidate()
     if not token:
-        popinfo(_addon.getLocalizedString(30102), icon=xbmcgui.NOTIFICATION_ERROR)
         return
     _, grouped = get_or_fetch_grouped(params, token, check_key=series_name, check_type='series')
     if not grouped or series_name not in grouped.get('series', {}):
-        popinfo(_addon.getLocalizedString(30431), icon=xbmcgui.NOTIFICATION_WARNING)
+        _notify_missing(token, 30431)
         return
 
     series_data = grouped['series'][series_name]

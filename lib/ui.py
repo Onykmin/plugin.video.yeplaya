@@ -10,7 +10,7 @@ import xbmcgui
 import xbmcplugin
 import xbmcaddon
 
-from lib.api import api, parse_xml, is_ok, revalidate, getinfo, refresh_addon
+from lib.api import api, parse_xml, is_ok, revalidate, getinfo, refresh_addon, notify_api_error, notify_bad_link
 from lib.utils import todict, get_url, popinfo, tolistitem, sizelize, infonize, fpsize, get_handle, get_addon, refresh_settings
 from lib.cache import clear_cache, refresh_cache_addon
 from lib.keys import NONE_WHAT
@@ -65,13 +65,18 @@ def history(params):
     xbmcplugin.setPluginCategory(_handle, _addon.getAddonInfo('name') + " \\ " + _addon.getLocalizedString(30203))
     xbmcplugin.setContent(_handle, 'files')
     token = revalidate()
+    if token is None:
+        xbmcplugin.endOfDirectory(_handle, succeeded=False)
+        return
     updateListing=False
 
     if 'remove' in params:
         remove = params['remove']
         updateListing=True
         response = api('history',{'wst':token})
-        if response is not None:
+        if response is None:
+            notify_api_error()
+        else:
             xml = parse_xml(response.content)
             ids = []
             if is_ok(xml):
@@ -79,17 +84,17 @@ def history(params):
                     if remove == file.find('ident').text:
                         ids.append(file.find('download_id').text)
             else:
-                popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+                notify_api_error()
             if ids:
                 rr = api('clear_history',{'ids[]':ids,'wst':token})
                 if rr is None:
-                    popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+                    notify_api_error()
                 else:
                     xml = parse_xml(rr.content)
                     if is_ok(xml):
                         popinfo(_addon.getLocalizedString(30104))
                     else:
-                        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+                        notify_api_error()
 
     if 'toqueue' in params:
         toqueue(params['toqueue'],token)
@@ -97,7 +102,7 @@ def history(params):
 
     response = api('history',{'wst':token})
     if response is None:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_api_error()
     else:
         xml = parse_xml(response.content)
         files = []
@@ -113,7 +118,7 @@ def history(params):
                 listitem = tolistitem(file, commands)
                 xbmcplugin.addDirectoryItem(_handle, get_url(action='play',ident=file['ident'],name=file['name']), listitem, False)
         else:
-            popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+            notify_api_error()
     xbmcplugin.endOfDirectory(_handle,updateListing=updateListing)
 
 
@@ -177,6 +182,7 @@ def info(params):
     token = revalidate()
     if 'ident' not in params:
         xbmc.log("yeplaya: Missing ident in info", xbmc.LOGERROR)
+        notify_bad_link()
         return
     xml = getinfo(params['ident'],token)
 

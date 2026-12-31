@@ -153,6 +153,42 @@ msgctxt "#30108"
 msgid "No results found."
 msgstr ""
 
+msgctxt "#30109"
+msgid "Webshare did not respond in time, try again later"
+msgstr ""
+
+msgctxt "#30110"
+msgid "Webshare server error"
+msgstr ""
+
+msgctxt "#30111"
+msgid "Webshare sent an unreadable response, try again later"
+msgstr ""
+
+msgctxt "#30112"
+msgid "Webshare rejected the request"
+msgstr ""
+
+msgctxt "#30113"
+msgid "Invalid or incomplete link, open the item again from search"
+msgstr ""
+
+msgctxt "#30114"
+msgid "Download interrupted, start it again"
+msgstr ""
+
+msgctxt "#30115"
+msgid "Not enough disk space"
+msgstr ""
+
+msgctxt "#30116"
+msgid "Cannot write to the folder"
+msgstr ""
+
+msgctxt "#30117"
+msgid "Unexpected error, see the Kodi log"
+msgstr ""
+
 msgctxt "#30201"
 msgid "Search"
 msgstr ""
@@ -210,7 +246,7 @@ msgid "Downloading completed - "
 msgstr ""
 
 msgctxt "#30304"
-msgid "Unknown error - "
+msgid "Download failed"
 msgstr ""
 
 msgctxt "#30220"
@@ -314,11 +350,7 @@ msgid "File info unavailable"
 msgstr ""
 
 msgctxt "#30308"
-msgid "Could not get stream link"
-msgstr ""
-
-msgctxt "#30309"
-msgid "Failed to get database download link"
+msgid "Could not get the file link"
 msgstr ""
 
 msgctxt "#30310"

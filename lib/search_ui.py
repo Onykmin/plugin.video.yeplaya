@@ -9,7 +9,7 @@ import xbmc
 import xbmcgui
 import xbmcplugin
 
-from lib.api import api, parse_xml, is_ok, revalidate
+from lib.api import api, parse_xml, is_ok, revalidate, notify_api_error
 from lib.utils import todict, get_url, popinfo, ask, tolistitem, get_handle, get_addon, set_webshare_id, set_video_info, apply_playback_state
 from lib.cache import loadsearch, storesearch, build_cache_key, cache_set
 from lib.state import build_mv_state_key, get_states, resolve_state_key
@@ -49,12 +49,12 @@ def dosearch(token, what, category, sort, limit, offset, params=None):
     params = params or {}
     response = api('search',{'what':'' if what == NONE_WHAT else what, 'category':category, 'sort':sort, 'limit': limit, 'offset': offset, 'wst':token, 'maybe_removed':'true'})
     if response is None:
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_api_error()
         xbmcplugin.endOfDirectory(_handle, succeeded=False)
         return
     xml = parse_xml(response.content)
     if not is_ok(xml):
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
+        notify_api_error()
         xbmcplugin.endOfDirectory(_handle)
         return
 
@@ -223,7 +223,6 @@ def display_series_list(grouped, what, category, sort, limit, page=0):
     page = min(max(page, 0), total_pages - 1)
     if page != original_page:
         log_debug("Page {} out of bounds, clamped to {}".format(original_page, page))
-        popinfo(_addon.getLocalizedString(30107), icon=xbmcgui.NOTIFICATION_WARNING)
 
     start_idx = page * _ITEMS_PER_PAGE
     end_idx = start_idx + _ITEMS_PER_PAGE
