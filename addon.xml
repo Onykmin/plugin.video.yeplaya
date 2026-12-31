@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="plugin.video.yeplaya" name="Ye-Playa" version="1.8.0" provider-name="onykmin">
+<addon id="plugin.video.yeplaya" name="Ye-Playa" version="1.8.1" provider-name="onykmin">
     <requires>
         <import addon="xbmc.python" version="3.0.0"/>
         <import addon="script.module.requests" version="2.18.4"/>
@@ -20,6 +20,11 @@
             <icon>resources/icon.png</icon>
         </assets>
         <news>
+[B]1.8.1[/B]
+- fix: error messages now say what went wrong (Webshare not responding, request rejected, download interrupted, disk full) instead of "unknown error"
+- fix: one Webshare outage no longer shows the same error several times
+- fix: a title is no longer reported as "not found" when the search itself failed
+- fix: a download stops with an error when the file cannot be written
 [B]1.8.0[/B]
 - new: grouping rewritten - far more movie versions are joined under one title, and fewer files are left ungrouped
 - new: titles with a different sequel number, country or year stay apart (Rocky / Rocky V, The Office US / UK)
